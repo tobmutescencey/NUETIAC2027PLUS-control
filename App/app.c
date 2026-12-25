@@ -4,11 +4,11 @@
 #include "board.h"
 #include "board_hal.h"
 #include "can_zdt.h"
+#include "default_route.h"
 #include "delay.h"
 #include "imu.h"
 #include "motion.h"
 #include "odom.h"
-#include "route.h"
 #include "switch_io.h"
 #include "wit_c_sdk.h"
 
@@ -103,14 +103,7 @@ void app_run(void) {
     if (!app_irq_init())
         startup_failed(BOOT_TIMER);
 
-    static const RouteStep demo[] = {
-        ROUTE_GOTO(0, 500),       // 到达 (0, 1000)
-        ROUTE_FACE(90),           // 原地左转至 90°
-        ROUTE_GOTO(300, 500),     // 到达 (500, 1000)
-        ROUTE_GOTO_POSE(0, 0, 0), // 返回原点并恢复初始朝向
-    };
-    static const RouteSegment seg = ROUTE_SEGMENT(demo);
-    RouteRunner route             = {0};
+    RouteRunner route = {0};
     for (;;) {
         const uint32_t now = HAL_GetTick();
         if (route.result.status == MOTION_RUNNING) {
@@ -121,7 +114,7 @@ void app_run(void) {
         } else {
             route_led(now, can_fault() ? MOTION_ERR_CAN : last_route.status);
             if (start_event(now)) {
-                const MotionStatus st = route_start(&route, &seg);
+                const MotionStatus st = route_start(&route, &default_route);
                 route_led(now, st);
                 if (st != MOTION_RUNNING) {
                     last_route = (RouteResult){.status = st};

@@ -1,12 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
 
-#
-# 此文件仅在首次运行转换工具时生成，
-# 后续再次运行不会覆盖已有文件。
-#
-# 可按项目需要自行修改。
-#
-
 # 配置编译器
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -53,13 +46,15 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/can_ZDT/board.c
     App/can_ZDT/can.c
     App/can_ZDT/Emm_V5.c
-    App/can_ZDT/nailong_move.c
+    App/can_ZDT/wheel_io.c
+    App/chassis/nailong_move.c
     App/imu/imu.c
     App/imu/wit_c_sdk.c
     App/motion/motion.c
     App/motion/scurve.c
     App/odom/odom.c
     App/route/route.c
+    App/route/default_route.c
     App/app_irq.c
 )
 
@@ -69,6 +64,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App/Hardware
     App/delay
     App/can_ZDT
+    App/chassis
     App/imu
     App/motion
     App/odom
@@ -80,7 +76,6 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
     # 在此添加自定义宏
 )
 
-# 使用 C++ 源文件时，移除错误引入的 libob.a 依赖
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 
 # 指定链接库
@@ -90,10 +85,6 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     # 在此添加自定义库
 )
 
-# ---------------------------------------------------------------------------
-# 用户追加：CubeMX 默认只出 .elf，这里补 .hex/.bin 和烧录目标。
-# 这个文件 CubeMX 只生成一次，之后不覆盖，可以放心改。
-# ---------------------------------------------------------------------------
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O ihex   $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
             ${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.hex

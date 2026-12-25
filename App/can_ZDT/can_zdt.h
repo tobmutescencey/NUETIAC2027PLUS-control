@@ -30,6 +30,7 @@ typedef struct {
     __IO bool rxFrameFlag;
 } CAN_t;
 
+void can_OnRxFrame(uint32_t ext_id, const volatile uint8_t* data, uint8_t dlc);
 void can_SendCmd(__IO uint8_t* cmd, uint8_t len);
 extern __IO CAN_t can;
 

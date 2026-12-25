@@ -3,13 +3,6 @@
 /* 基于 ZHANGDATOU 的 Emm V5 bxCAN 示例，将传输层适配到 HAL。 */
 __IO CAN_t can = {0};
 
-/* 应用层回帧钩子（默认空实现；odom.c 里覆盖成强符号来解析 S_CPOS 回帧） */
-__attribute__((weak)) void can_OnRxFrame(uint32_t ext_id, const volatile uint8_t* data, uint8_t dlc) {
-    (void)ext_id;
-    (void)data;
-    (void)dlc;
-}
-
 void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan) {
     CAN_RxHeaderTypeDef header;
     uint8_t data[8];
@@ -74,7 +67,7 @@ void can_control_tick(void) {
     const uint32_t pm = __get_PRIMASK();
     __disable_irq();
     control_ms = HAL_GetTick();
-    watching = 1;
+    watching   = 1;
     /* 主循环可能刚在 TIM4 中断前中止运动，将四帧停车指令放入队列。 */
     if (!fault && count && control_ms - queued_ms >= 12U)
         trip(CAN_FAULT_DEADLINE);
@@ -92,8 +85,11 @@ void can_SendCmd(__IO uint8_t* cmd, uint8_t len) {
                 queued_ms = HAL_GetTick();
             uint8_t part = 0;
             for (unsigned i = 2; i < len;) {
-                MotorCanTxFrame f = {.ExtId = ((uint32_t)cmd[0] << 8) | part++,
-                                     .IDE = CAN_ID_EXT, .RTR = CAN_RTR_DATA, .DLC = 1};
+                MotorCanTxFrame f = {
+                    .ExtId = ((uint32_t)cmd[0] << 8) | part++,
+                    .IDE   = CAN_ID_EXT,
+                    .RTR   = CAN_RTR_DATA,
+                    .DLC   = 1};
                 f.Data[0] = cmd[1];
                 while (i < len && f.DLC < 8)
                     f.Data[f.DLC++] = cmd[i++];
@@ -114,8 +110,9 @@ static void pump(uint32_t now) {
             return;
         }
         const uint32_t ok = pending == CAN_TX_MAILBOX0 ? CAN_TSR_TXOK0
-                          : pending == CAN_TX_MAILBOX1 ? CAN_TSR_TXOK1 : CAN_TSR_TXOK2;
-        pending = 0;
+                          : pending == CAN_TX_MAILBOX1 ? CAN_TSR_TXOK1
+                                                       : CAN_TSR_TXOK2;
+        pending           = 0;
         if (!(hcan1.Instance->TSR & ok))
             trip(CAN_FAULT_TX);
     }
@@ -130,12 +127,16 @@ static void pump(uint32_t now) {
     if (fault) {
         /* 故障锁存至复位。即使控制周期丢失，也要持续向四个地址轮流发送
          * F6 停车指令（0 RPM，立即执行，无需同步）。 */
-        f = (MotorCanTxFrame){.ExtId = (uint32_t)(1U + stop_index) << 8,
-             .IDE = CAN_ID_EXT, .RTR = CAN_RTR_DATA, .DLC = 7,
-             .Data = {0xF6, 0, 0, 0, 0, 0, 0x6B}};
+        f = (MotorCanTxFrame){
+            .ExtId = (uint32_t)(1U + stop_index) << 8,
+            .IDE   = CAN_ID_EXT,
+            .RTR   = CAN_RTR_DATA,
+            .DLC   = 7,
+            .Data  = {0xF6, 0, 0, 0, 0, 0, 0x6B}
+        };
         stop_index = (stop_index + 1U) % 4U;
     } else {
-        f = queue[head];
+        f    = queue[head];
         head = (head + 1U) % TX_CAP;
         --count;
     }
@@ -149,8 +150,8 @@ static void pump(uint32_t now) {
         return;
     }
     can.CAN_TxMsg = f;
-    pending = box;
-    sent_ms = now;
+    pending       = box;
+    sent_ms       = now;
 }
 
 void can_service_ms(void) {

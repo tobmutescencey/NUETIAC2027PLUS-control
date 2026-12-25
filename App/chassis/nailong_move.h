@@ -1,13 +1,10 @@
 #ifndef __NAILONG_MOVE_H
 #define __NAILONG_MOVE_H
-#include "Emm_V5.h"
 #include <stdint.h>
 
 /* 先用 4 个时隙查询 CPOS，再按相同顺序发送 4 帧速度指令，每个时隙 1 ms。 */
 #define WHEEL_POLL_LEAD_S 0.004f
 
-/* 运动结束后可用调试器查看，索引顺序与 WHEEL_ADDR 一致。
- * 所有数值均按车轮的逻辑方向表示，仅当 valid=1 时反馈有效。 */
 #define WHEEL_TRACE_LENGTH 256U
 typedef struct {
     uint32_t ms;

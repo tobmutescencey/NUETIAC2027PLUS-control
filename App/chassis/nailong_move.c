@@ -1,5 +1,7 @@
 #include "nailong_move.h"
 #include "odom.h"
+#include "stm32f4xx_hal.h"
+#include "wheel_io.h"
 #include <math.h>
 #include <stdlib.h>
 
@@ -102,8 +104,8 @@ static int track_wheel(WheelPI* w, int ref, float measured, int valid, float* de
  * 保留航向、横移差速。零速、换向和混合方向不经过该限制。 */
 static void limit_braking(int speed[5], int dir, int max_drop) {
     const int16_t* previous = history[(slot + 2) % 3].rpm;
-    const int16_t* older = history[(slot + 1) % 3].rpm;
-    int last_drop = 0;
+    const int16_t* older    = history[(slot + 1) % 3].rpm;
+    int last_drop           = 0;
     int delta = 0, low = -wheel_limit, high = wheel_limit;
     for (int k = 0; k < 4; ++k) {
         const int v = dir * speed[k + 1];
@@ -124,7 +126,7 @@ static void limit_braking(int speed[5], int dir, int max_drop) {
         last_drop = 4 * max_drop;
     const int min_sum = last_drop > 4 ? last_drop - 4 : 0;
     const int max_sum = last_drop + 4 < 4 * max_drop ? last_drop + 4 : 4 * max_drop;
-    int offset = 0;
+    int offset        = 0;
     if (-delta < min_sum)
         offset = -(delta + min_sum + 3) / 4;
     else if (-delta > max_sum)
@@ -137,9 +139,7 @@ static void limit_braking(int speed[5], int dir, int max_drop) {
         speed[i] += dir * offset;
 }
 
-void car_move(int v_x, int v_y, int w) {
-    car_move_braking(v_x, v_y, w, 0);
-}
+void car_move(int v_x, int v_y, int w) { car_move_braking(v_x, v_y, w, 0); }
 
 void car_move_braking(int v_x, int v_y, int w, int max_drop) {
     int speed[5];
@@ -176,10 +176,8 @@ void car_move_braking(int v_x, int v_y, int w, int max_drop) {
     if (max_drop > 0 && v_y)
         limit_braking(speed, v_y > 0 ? 1 : -1, max_drop);
     for (int k = 0; k < 4; ++k) {
-        row.command[k]           = speed[k + 1];
-        const int signed_rpm     = speed[k + 1] * WHEEL_SIGN[k];
-        const uint16_t magnitude = (uint16_t)(signed_rpm < 0 ? -signed_rpm : signed_rpm);
-        Emm_V5_Vel_Control(WHEEL_ADDR[k], signed_rpm < 0, magnitude, acceleration, false);
+        row.command[k] = speed[k + 1];
+        wheel_set_rpm(k, speed[k + 1], acceleration);
     }
     history[slot].ms = row.ms;
     for (int k = 0; k < 4; ++k)

@@ -1,20 +1,15 @@
 #include "odom.h"
-#include "Emm_V5.h"
+#include "wheel_io.h"
 #include "stm32f4xx_hal.h"
-
-const uint8_t WHEEL_ADDR[4] = {2, 1, 3, 4};
-const int8_t WHEEL_SIGN[4]  = {1, -1, 1, -1};
 
 /* Emm 固件实时位置单位：65536 = 1 圈（带符号，多圈累计）。
  * 轮速为 1 rpm 时线速度为 5.08 mm/s，每转一圈行驶 5.08 × 60 = 304.8 mm。 */
 #define MM_PER_CPOS_RAW (304.8f / 65536.0f) /* 计数→mm，未含标定增益 */
 
-static int32_t pos[4];                      /* 最新读到的 CPOS */
 static int32_t snap[4];                     /* 上次结算时的 CPOS */
-static uint32_t rx_ms[4], snap_ms[4];
+static uint32_t snap_ms[4];
 static uint16_t rpm_limit = 300;
 void odom_set_limit(uint16_t rpm) { rpm_limit = rpm; }
-static uint8_t fresh[4];                    /* 自上次结算有新帧 */
 static uint8_t have_base;                   /* 四轮基线已建立 */
 static uint8_t have_pend;                   /* 有一份没被取走的增量 */
 static OdomDelta pend;
@@ -23,38 +18,10 @@ static uint8_t ever_good;
 static float wheel_rpm[4];                  /* 每轮实测转速 rpm（前进为正），每次结算刷新 */
 static uint8_t wheel_rpm_ok;                /* 本拍有有效轮速 */
 
-static int addr_to_idx(uint8_t addr) {
-    for (int i = 0; i < 4; ++i) {
-        if (WHEEL_ADDR[i] == addr)
-            return i;
-    }
-    return -1;
-}
-
-/* 由 CAN 接收中断调用（can.c 的回调函数），仅处理 0x36 回帧。
- * EXT ID = (addr << 8) | 包序号(0)；data = [0x36][符号 00/01][4 字节大端][0x6B] */
-void can_OnRxFrame(uint32_t ext_id, const volatile uint8_t* data, uint8_t dlc) {
-    if ((ext_id & 0xFFFF00FFu) != 0u || dlc != 7u || data[1] > 1u)
-        return;
-    if (data[0] != 0x36u || data[dlc - 1u] != 0x6Bu)
-        return;
-    const int idx = addr_to_idx((uint8_t)(ext_id >> 8));
-    if (idx < 0)
-        return;
-
-    const uint32_t mag = ((uint32_t)data[2] << 24) | ((uint32_t)data[3] << 16)
-                       | ((uint32_t)data[4] << 8) | (uint32_t)data[5];
-    /* 使用无符号模运算，也能处理跨越有符号数边界时的计数回绕。 */
-    pos[idx] = (int32_t)(((data[1] != 0) ^ (WHEEL_SIGN[idx] < 0)) ? 0u - mag : mag);
-    rx_ms[idx] = HAL_GetTick();
-    fresh[idx] = 1;
-}
-
 void odom_init(void) {
     const uint32_t pm = __get_PRIMASK();
     __disable_irq();
-    for (int i = 0; i < 4; ++i)
-        fresh[i] = 0;
+    wheel_clear_samples();
     have_base = have_pend = ever_good = wheel_rpm_ok = 0;
     pend = (OdomDelta){0};
     __set_PRIMASK(pm);
@@ -65,17 +32,8 @@ void odom_init(void) {
 void odom_tick(void) {
     int32_t sample[4];
     uint32_t stamp[4], oldest = 0, newest = UINT32_MAX;
-    uint8_t complete = 1;
-    const uint32_t pm = __get_PRIMASK();
-    __disable_irq();
-    const uint32_t now = HAL_GetTick();
-    for (int i = 0; i < 4; ++i) {
-        sample[i] = pos[i];
-        stamp[i] = rx_ms[i];
-        complete &= fresh[i];
-        fresh[i] = 0;
-    }
-    __set_PRIMASK(pm);
+    uint32_t now;
+    const uint8_t complete = wheel_take_samples(sample, stamp, &now);
     wheel_rpm_ok = 0;
     for (int i = 0; i < 4; ++i) {
         const uint32_t age = now - stamp[i];
@@ -114,8 +72,7 @@ void odom_tick(void) {
             last_good_ms = now;
         }
     }
-    for (int i = 0; i < 4; ++i)
-        Emm_V5_Read_Sys_Params(WHEEL_ADDR[i], S_CPOS);
+    wheel_request_positions();
 }
 
 uint8_t odom_take_delta(OdomDelta* out) {

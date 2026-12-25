@@ -1,4 +1,5 @@
 #include "motion.h"
+#include "can_zdt.h"
 #include "imu.h"
 #include "nailong_move.h"
 #include "odom.h"

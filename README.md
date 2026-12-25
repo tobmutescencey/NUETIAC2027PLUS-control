@@ -2,11 +2,48 @@
 
 本项目是 [NUETIAC2027PLUS](https://github.com/tobmutescencey/NUETIAC2027PLUS-control) 的 STM32F407 电控固件。主循环按路线表依次执行动作，底盘支持全局坐标航点、绝对航向，以及相对前后移动、横移、斜移、保持车头朝向画弧和原地转向。
 
-**编辑 `demo` 数组即可修改路线。** 按下 PC9 启动键后，走当前默认路线。执行结束后，松开按键再按下重新启动。[路线入口](App/app.c)
+**编辑 `demo` 数组即可修改路线。** 按下 PC9 启动键后，走当前默认路线。执行结束后，松开按键再按下重新启动。[路线入口](App/route/default_route.c)
 
-[1. 编写路线](#1-编写路线) · [2. 自动选速](#2-自动选速) · [3. 构建](#3-构建) · [4. 运动控制](#4-运动控制) · [5. 调参与标定](#5-调参与标定) · [6. 运动接口](#6-运动接口) · [7. 故障排查](#7-故障排查) · [8. 作者与仓库](#8-作者与仓库)
+[1. 项目结构](#1-项目结构) · [2. 编写路线](#2-编写路线) · [3. 自动选速](#3-自动选速) · [4. 构建](#4-构建) · [5. 运动控制](#5-运动控制) · [6. 调参与标定](#6-调参与标定) · [7. 运动接口](#7-运动接口) · [8. 故障排查](#8-故障排查) · [9. 作者与仓库](#9-作者与仓库)
 
-## 1. 编写路线
+## 1. 项目结构
+
+固件从 [Core/Src/main.c](Core/Src/main.c) 启动。CubeMX 生成的初始化代码配置好外设后，调用 [App/app.c](App/app.c) 中的 `app_run()` 进入应用主循环。
+
+```text
+nailong_control/
+├── App/                     # 应用代码
+│   ├── app.c                # 启动自检、按键处理、路线执行与状态灯
+│   ├── app_irq.c            # TIM4 每 20 ms 调度里程计和运动控制，处理外部中断
+│   ├── route/               # 默认路线、动作定义与路线调度
+│   ├── motion/              # 自动选速、S 曲线规划与运动状态机
+│   ├── chassis/             # 四轮混控、轮速 PI、制动限速与车轮读写接口
+│   ├── can_ZDT/             # CAN 收发、Emm V5 协议与车轮读写实现
+│   ├── odom/                # 根据编码器样本计算车体位移和轮速
+│   ├── imu/                 # IMU 初始化、航向采集与维特 SDK
+│   ├── Hardware/            # 启动按键输入
+│   ├── delay/               # 延时函数
+│   ├── LED.c                # 指示灯控制
+│   ├── Serial.c             # 树莓派串口通信
+│   └── uart_hal.c           # 串口配置与接收回调
+├── Core/                    # 芯片启动后的外设初始化与中断入口
+├── Drivers/                 # CMSIS 和 STM32 HAL 驱动
+├── cmake/                   # 交叉编译工具链与 CubeMX 构建配置
+├── CMakeLists.txt           # 应用源文件、头文件路径与烧录目标
+├── CMakePresets.json        # Debug 和 Release 构建预设
+└── nailong_control.ioc      # STM32CubeMX 工程配置
+```
+
+| 常见修改 | 文件与位置 |
+|---|---|
+| 修改默认路线 | [default_route.c](App/route/default_route.c) 中的 `demo` 数组 |
+| 调整运动参数 | [motion.h](App/motion/motion.h) 中的 `MOTION_DEFAULT_CFG` 和 [motion.c](App/motion/motion.c) 中的 `path_limits()` |
+| 标定里程计 | [odom.h](App/odom/odom.h) 中的 `ODOM_GAIN_X` 和 `ODOM_GAIN_Y` |
+| 调整轮速 PI | [nailong_move.c](App/chassis/nailong_move.c) 中的 `WHEEL_SYNC_KP` 和 `WHEEL_SYNC_KI` |
+| 核对电机地址与安装方向 | [wheel_io.c](App/can_ZDT/wheel_io.c) 中的 `WHEEL_ADDR` 和 `WHEEL_SIGN` |
+
+
+## 2. 编写路线
 
 ### 1.1 相对动作
 
@@ -37,7 +74,7 @@ static const RouteStep demo[] = {
     ROUTE_GOTO(300, 500),          // 沿世界 +X 移动，车头仍朝 90°
     ROUTE_GOTO_POSE(0, 0, 0),      // 回到原点，停稳后转回初始朝向
 };
-static const RouteSegment seg = ROUTE_SEGMENT(demo);
+const RouteSegment default_route = ROUTE_SEGMENT(demo);
 ```
 
 每个目标在执行时根据最新里程计位姿重新计算。已在位置容差内（默认 3 mm）时跳过平移。绝对转向走最短角，指定多圈转动请用相对指令 `ROUTE_TURN`。组合动作转向后再次检查位置，超差返回 `MOTION_ERR_POSITION` 并停止路线。
@@ -61,7 +98,7 @@ static const RouteStep example[] = {
 - 弧线必须提供正半径和非零扫角，不能同时填写非零的 `dx_mm`、`dy_mm`。
 - `ROUTE_SEGMENT` 的参数应为实际数组。异步执行期间，路线、步骤数组和 `RouteRunner` 都要保持有效。
 
-## 2. 自动选速
+## 3. 自动选速
 
 方向、斜移、弧线和绝对航点的简写会设置 `PROFILE_AUTO`。直接填写 `RouteStep` 或 `MoveCmd` 时，**省略 `profile` 会使用 `PROFILE_DEFAULT`，沿用当前 `MotionCfg`**。
 
@@ -96,7 +133,7 @@ static const RouteStep example[] = {
 
 - 作者提示：自动选速只依据路线几何信息，无法感知载荷、地面附着力或障碍物。
 
-## 3. 构建
+## 4. 构建
 
 固件构建需要 CMake 3.22 或更高版本、Ninja 和 Arm GNU 工具链（`arm-none-eabi-gcc`）。在仓库根目录执行以下命令。
 
@@ -111,7 +148,7 @@ cmake --build --preset Release
 [构建预设](CMakePresets.json) 使用 [交叉编译工具链配置](cmake/gcc-arm-none-eabi.cmake)。输出分别位于 `build/Debug/` 和 `build/Release/`，包括 `nailong_control.elf`、`.hex` 和 `.bin`。构建命令不会自动烧录。
 
 
-## 4. 运动控制
+## 5. 运动控制
 
 ### 4.1 从路线到四轮指令
 
@@ -131,7 +168,9 @@ flowchart TD
     K --> E
 ```
 
-[路线调度器](App/route/route.c) 在主循环中调用 `route_start(&runner, &seg)`。返回 `MOTION_RUNNING` 后，反复调用 `route_poll(&runner)` 直至成功或失败。阻塞接口 `route_step()` 和 `route_run()` 可用于单步调试。
+[主循环](App/app.c) 调用 `route_start(&route, &default_route)` 启动默认路线。返回 `MOTION_RUNNING` 后，反复调用 `route_poll(&route)` 直至成功或失败。阻塞接口 `route_step()` 和 `route_run()` 可用于单步调试。
+
+[底盘控制](App/chassis/nailong_move.c) 负责四轮混控、轮速 PI 和制动限速。[电机接口](App/can_ZDT/wheel_io.c) 负责轮号与电机地址映射、安装方向换算和 Emm V5 位置回帧解析。[里程计](App/odom/odom.c) 根据四轮位置和接收时间戳计算位移与轮速。
 
 [运动状态机](App/motion/motion.c) 在四个阶段之间切换。
 
@@ -166,7 +205,7 @@ flowchart TD
 - **CAN 调度**　每周期先排队查询四轮位置，再按运动状态决定速度输出。[SysTick](Core/Src/stm32f4xx_it.c) 等待上一邮箱发送成功后才提交下一帧。同轮查询与指令标称相隔 4 ms，因此第 k 拍的轮速差分按第 k−3 拍目标的 20% 和第 k−2 拍目标的 80% 对齐。
 
 
-## 5. 调参与标定
+## 6. 调参与标定
 
 [运动配置](App/motion/motion.h) 的默认值由 `MOTION_DEFAULT_CFG` 给出。初始化时 `motion_init()` 会复制配置。下面的路径参数适用于 `PROFILE_DEFAULT`，其余五种预设的路径参数见[自动选速](#2-自动选速)。
 
@@ -205,7 +244,7 @@ flowchart TD
 
 复测回原点时，从同一地面标记和朝向上电，用停车后车体中心到标记的距离评估回零误差。调试器中的 `last_route.end` 和成功完成后的 LED3 快闪反映固件的里程计和航向验收结果。需要单独复测斜行时，可用 `ROUTE_MOVE(1000, 1000)` 测量地面 X、Y 投影。
 
-## 6. 运动接口
+## 7. 运动接口
 
 `MoveCmd` 每次只提交一个动作。默认的 `MOVE_RELATIVE` 模式使用 `dx_mm`、`dy_mm` 表示直线位移，使用 `arc_r_mm`、`arc_deg` 表示弧线，或用 `dyaw_deg` 表示相对锁定航向的转角。绝对模式 `MOVE_TO_XY` 读取 `target.x_mm` 和 `target.y_mm`，`MOVE_TO_YAW` 读取 `target.yaw_deg`。先平移再转向可用路线层的 `ROUTE_GOTO_POSE`。超时字段 `timeout_ms` 为 0 时，固件根据曲线时长或转角、停稳时间及重试预算自动估算。非零值覆盖整段预算。[运动层接口](App/motion/motion.h)
 
@@ -223,7 +262,7 @@ flowchart TD
 
 相对转向按指令角度累加，支持跨越 ±180° 和多圈转动。绝对转向按当前航向计算最短角度。主动转向通过航向验收后会更新全局目标，超时、中止和自动纠偏都保留原目标。重新按键运行路线也会沿用该目标。需要重新定义零度时，在空闲状态调用 `motion_reset_pose()`，该操作同时清零位置。调试器中可对照 `m.locked_yaw`、`m.tgt_yaw` 和 `m.pose.yaw_deg` 查看已锁定目标、本段目标与实测航向。
 
-## 7. 故障排查
+## 8. 故障排查
 
 
 | 现象 | 调试器中查看 |
@@ -253,7 +292,7 @@ LED3 每组闪烁次数对应 `MotionStatus` 数值。1 次参数非法，2 次�
 
 **CAN 故障会锁定到复位。** 固件丢弃常规指令，轮流尝试向四个地址发送零速。若总线断开或处理器停止运行，软件无法保证实车停车。先确认车辆已停稳并排除故障，再复位。编码器只能反映轮子转动，不能单独确认车身是否滑移，也不能保证地面定位精度达到 3 mm。
 
-## 8. 作者与仓库
+## 9. 作者与仓库
 
 - 作者 [李朋举（tobmutescencey）](https://github.com/tobmutescencey)
 - 仓库 [NUETIAC2027PLUS-control](https://github.com/tobmutescencey/NUETIAC2027PLUS-control)
