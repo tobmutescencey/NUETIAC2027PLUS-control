@@ -2,8 +2,8 @@
 #include "Serial.h"
 #include "wit_c_sdk.h"
 
-/* USART1 = Pi 链路 → Serial_RxByte；
- * USART2 = IMU(WIT) → WitSerialDataIn。
+/* USART1 接收树莓派数据，交给 Serial_RxByte 处理。
+ * USART2 接收维特惯性测量单元（IMU）的数据，交给 WitSerialDataIn 处理。
  */
 
 static uint8_t uart1_rx_byte, uart2_rx_byte;
@@ -53,6 +53,8 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef* huart) {
 
 void HAL_UART_ErrorCallback(UART_HandleTypeDef* huart) {
     /* 一次 ORE 不重挂就永久停收 */
+    if (huart->Instance == USART1)
+        set_Rxstate(0);
     __HAL_UART_CLEAR_OREFLAG(huart);
     UART_HAL_ReceiveStart(huart);
 }

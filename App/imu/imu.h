@@ -2,7 +2,7 @@
 #define __IMU_H
 #include <stdint.h>
 
-void imu_init(void);
+uint8_t imu_init(void);
 void imu_scan(float* fAcc, float* fGyro, float* fAngle);
 /* 只由校验通过且包含 Yaw 的完整数据帧更新；角度不变也算新数据。 */
 extern volatile uint32_t imu_angle_count;

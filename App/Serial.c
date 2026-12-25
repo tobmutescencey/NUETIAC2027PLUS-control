@@ -2,14 +2,16 @@
 #include "board_hal.h"
 #include "uart_hal.h"
 
-uint8_t Serial_TxPacket[9];      /* 发送帧：FF + 9 字节 + FE */
+uint8_t Serial_TxPacket[9];      /* 旧发送帧仅使用前 7 字节 */
 uint8_t Serial_RxPacket[9];      /* 接收帧的 9 字节数据（不含头尾） */
-uint8_t Serial_RxFlag;
+volatile uint8_t Serial_RxFlag;
+static volatile uint8_t ready;
+uint8_t Serial_Ready(void) { return ready; }
 volatile uint32_t Serial_RxTick;
 
 /* USART1(Pi 链路) 的帧收发。初始化（时钟/引脚/波特率/NVIC）由 CubeMX 的
  * MX_USART1_UART_Init 做，这里只挂起接收。 */
-void Serial_Init(void) { UART_HAL_ReceiveStart(&huart1); }
+void Serial_Init(void) { UART_HAL_ReceiveStart(&huart1); ready = 1; }
 
 void Serial_SendByte(uint8_t Byte) {
     UART_HAL_WriteData(&huart1, Byte);
@@ -28,37 +30,51 @@ void Serial_SendPacket(void) {
     Serial_SendByte(0xFE);
 }
 
+/* 只提交完整数据包。FIFO 已满时丢弃新到的数据包。 */
+#define RX_DEPTH 4U
+static uint8_t fifo[RX_DEPTH][9], payload[9], state, used;
+static volatile uint8_t first, queued;
+static uint32_t last_byte;
+volatile uint32_t serial_dropped;
+
 uint8_t Serial_GetRxFlag(void) {
-    if (Serial_RxFlag == 1) {
-        Serial_RxFlag = 0;
-        return 1;
+    const uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    const uint8_t available = queued != 0;
+    if (available) {
+        for (unsigned i = 0; i < sizeof payload; ++i)
+            Serial_RxPacket[i] = fifo[first][i];
+        first = (first + 1U) % RX_DEPTH;
+        Serial_RxFlag = --queued != 0;
     }
-    return 0;
+    __set_PRIMASK(pm);
+    return available;
 }
 
-static uint8_t RxState = 0;
+void set_Rxstate(uint8_t i) { state = i == 1; used = 0; }
 
-void set_Rxstate(uint8_t i) { RxState = i; }
-
-/* 状态机：0 等 0xFF 包头 / 1 收 9 字节 / 2 等 0xFE 包尾 */
-void Serial_RxByte(uint8_t RxData) {
-    static uint8_t pRxPacket = 0;
-    if (RxState == 0) {
-        if (RxData == 0xFF) {
-            RxState   = 1;
-            pRxPacket = 0;
+void Serial_RxByte(uint8_t byte) {
+    const uint32_t now = HAL_GetTick();
+    if (now - last_byte > 20U)
+        state = 0;
+    last_byte = now;
+    if (!state) {
+        set_Rxstate(byte == 0xFF);
+    } else if (used < sizeof payload) {
+        payload[used++] = byte;
+    } else {
+        if (byte == 0xFE) {
+            if (queued == RX_DEPTH) {
+                ++serial_dropped;
+            } else {
+                const unsigned slot = (first + queued) % RX_DEPTH;
+                for (unsigned i = 0; i < sizeof payload; ++i)
+                    fifo[slot][i] = payload[i];
+                ++queued;
+                Serial_RxTick = now;
+                Serial_RxFlag = 1;
+            }
         }
-    } else if (RxState == 1) {
-        Serial_RxPacket[pRxPacket] = RxData;
-        pRxPacket++;
-        if (pRxPacket >= 9) {
-            RxState = 2;
-        }
-    } else if (RxState == 2) {
-        if (RxData == 0xFE) {
-            RxState       = 0;
-            Serial_RxFlag = 1;
-            Serial_RxTick = HAL_GetTick();
-        }
+        set_Rxstate(byte == 0xFF);
     }
 }

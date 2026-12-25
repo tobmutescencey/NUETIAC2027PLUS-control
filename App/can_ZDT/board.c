@@ -4,7 +4,7 @@
  * 这里补 Cube 生成代码没有的三件事，与旧工程 App/can_ZDT/board.c 的 can_init 等价：
  * PA11 上拉、过滤器、启动 + 开 RX0 中断。 */
 
-void can_bus_init(void) {
+uint8_t can_bus_init(void) {
     GPIO_InitTypeDef gpio    = {0};
     CAN_FilterTypeDef filter = {0};
 
@@ -28,7 +28,6 @@ void can_bus_init(void) {
     filter.FilterActivation     = ENABLE;
     /* F407 双 bxCAN：bank 0..13 归 CAN1 */
     filter.SlaveStartFilterBank = 14;
-    (void)HAL_CAN_ConfigFilter(&hcan1, &filter);
-    (void)HAL_CAN_Start(&hcan1);
-    (void)HAL_CAN_ActivateNotification(&hcan1, CAN_IT_RX_FIFO0_MSG_PENDING);
+    return HAL_CAN_ConfigFilter(&hcan1, &filter) == HAL_OK && HAL_CAN_Start(&hcan1) == HAL_OK
+        && HAL_CAN_ActivateNotification(&hcan1, CAN_IT_RX_FIFO0_MSG_PENDING) == HAL_OK;
 }

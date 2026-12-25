@@ -21,6 +21,8 @@ desktop.ini
 
 .vscode/
 .settings/
+tests/
+tools/
 
 # CMake Tools 生成的个人预设
 CMakeUserPresets.json

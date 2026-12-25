@@ -22,6 +22,7 @@
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "can_zdt.h"
 
 /* USER CODE END Includes */
 
@@ -176,6 +177,7 @@ void SysTick_Handler(void)
   /* USER CODE END SysTick_IRQn 0 */
   HAL_IncTick();
   /* USER CODE BEGIN SysTick_IRQn 1 */
+  can_service_ms();
 
   /* USER CODE END SysTick_IRQn 1 */
 }

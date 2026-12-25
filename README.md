@@ -1,255 +1,259 @@
 # nailong_control
 
-仓库：https://github.com/tobmutescencey/NUETIAC2027PLUS-control
-截至2026.12.24 \
-当前只有车体运动（直行 / 侧移 / 斜走 / 弧线 / 原地转）
-## 构建
+本项目是 [NUETIAC2027PLUS](https://github.com/tobmutescencey/NUETIAC2027PLUS-control) 的 STM32F407 电控固件。主循环按路线表依次执行动作，底盘支持全局坐标航点、绝对航向，以及相对前后移动、横移、斜移、保持车头朝向画弧和原地转向。
 
-```bash
-cmake --preset Debug
-cmake --build build/Debug
-```
-工具链 `cmake/gcc-arm-none-eabi.cmake`
+**编辑 `demo` 数组即可修改路线。** 按下 PC9 启动键后，走当前默认路线。执行结束后，松开按键再按下重新启动。[路线入口](App/app.c)
 
-## 目录
+[1. 编写路线](#1-编写路线) · [2. 自动选速](#2-自动选速) · [3. 构建](#3-构建) · [4. 运动控制](#4-运动控制) · [5. 调参与标定](#5-调参与标定) · [6. 运动接口](#6-运动接口) · [7. 故障排查](#7-故障排查) · [8. 作者与仓库](#8-作者与仓库)
 
-```
-App/
-  app.c            流程：上电 → IMU 置零一次 → 等按键 → route_run → 回等待
-  app_irq.c        中断归属：TIM4 20ms → odom_tick + motion_tick；EXTI0 → 给 Pi 发 0x72
-  motion/          运动层：速度规划、航向 PID、平移/弧线/转向状态机
-  route/           路线表
-  odom/            四轮编码器里程计（CAN S_CPOS 回帧，vx/vy 增量）
-  imu/             WIT SDK + yaw 读取/新鲜度
-  can_ZDT/         Emm_V5 驱动、CAN 收发、car_move 四轮混控
-  Hardware/        LED、按键
-  delay/
-  uart_hal.c
-  Serial.c
-Core/              CubeMX 生成
-Drivers/           CubeMX 生成
-```
+## 1. 编写路线
 
-链路：CAN1 500k（4 轮 Emm_V5）；USART2 115200（IMU，100Hz 输出）；USART1 115200（树莓派）；启动键 PC9；LED2 指示。
+### 1.1 相对动作
 
-## 坐标系与符号
+距离单位为毫米，角度单位为度。**相对动作以锁定航向为方向基准**，右为 +X，前为 +Y，左转为正角度。例如，先执行 `ROUTE_TURN(90)` 再执行 `ROUTE_FORWARD(500)`，底盘就会沿原来的左方行驶 500 mm。
 
-- 车体系：`dy` = 前进轴（car_move 的 vy），`dx` = 横移轴（vx）。
-- 航向 `yaw_deg` 连续累加、不折回 ±180；`+yaw` = 逆时针（左转），开机第一次置零处为 0。
-- 弧线：起点切线沿车头 +y；`arc_deg > 0` 左弯，`< 0` 右弯；车头全程保持本段起始朝向（全向平移画弧）。
-- 世界坐标 = 开机原点，跨段连续累计（不再每圈清零）。
-
-## 运动层（App/motion）
-
-TIM4 20ms 一拍（`TICK_MS`），按当前阶段算出四轮速度 `car_move(vx, vy, w)` 并处理收尾/重试/超时。所有轨迹：车体系给位移/角度 → 里程计+IMU 闭环；内部状态全部放在 `motion.c` 的结构体 `m`
-
-### 常量（motion.c 顶部）
-
-| 宏 | 值 | 含义 |
+| [路线简写](App/route/route.h) | 动作 | 默认选速 |
 |---|---|---|
-| `TICK_MS` | 20U | 控制拍 = TIM4 中断周期，所有速度斜率、计时、超时都按它推 |
-| `TURN_MIN_RPM` | 1.0f | 原地转向没到容差时的最小轮速 |
-| `IMU_MAX_AGE_MS` | 250U | yaw 帧超过这么久没更新 报 `MOTION_ERR_IMU` |
-| `ODOM_STALE_MS` | 300U | 里程计超过这么久没结算 报 `MOTION_ERR_ODOM` |
-| `MM_S_PER_RPM` | 5.08f | 1rpm 的轮缘线速 mm/s（轮径约 97mm：π·97/60） |
-| `YAW_I_MAX` | 20.0f | 航向 I 项输出限幅 rpm（防 windup） |
-| `ODOM_LAG_TICKS` | 1.0f | odom 增量滞后拍数（结算的是上一拍请求的回复），算 `lead_mm` 前推用 |
-| `BRAKE_DECEL_MM_S2` | 1250.0f | 刹车最大减速度 mm/s²（≈0.13g，不打滑上限内） |
-| `MIN_MOVE_MS` | 100U | 平移段名义时长下限 ms |
-| `MIN_TURN_TIMEOUT` | 3000U | 转向段超时基数 ms |
-| `TURN_TIMEOUT_PER_DEG` | 40U | 转向每度追加超时 ms（超时 = 3000 + abs(dyaw)×40） |
-| `RETRY_MARGIN_MS` | 3000U | 平移段超时预留的重试余量 ms |
-| `D2R` | 0.0174532925f | 度to弧度 |
+| `ROUTE_FORWARD(500)` | 前进 500 mm | 普通 |
+| `ROUTE_FORWARD(1800)` | 前进 1800 mm | 提速 |
+| `ROUTE_BACK(2000)` | 后退 2000 mm | 快速 |
+| `ROUTE_LEFT(120)` | 左移 120 mm | 精确 |
+| `ROUTE_RIGHT(300)` | 右移 300 mm | 普通 |
+| `ROUTE_MOVE(300, 400)` | 同时向右 300 mm、向前 400 mm，斜线长 500 mm | 普通 |
+| `ROUTE_TURN(-90)` | 原地右转 90° | 转向 PD |
+| `ROUTE_ARC(500, 90)` | 沿半径 500 mm 的左弧平移 90°，车头方向不变 | 快速弧线 |
+| `ROUTE_ARC(250, 90)` | 沿半径 250 mm 的左弧平移 90°，车头方向不变 | 精确 |
 
-### 公共类型（motion.h）
+四个方向简写填正距离。`ROUTE_MOVE(x, y)` 的两个分量可以带符号。弧线从锁定航向的前方出发，`ROUTE_ARC(500, 90)` 结束时停在起点左侧 500 mm、前方 500 mm。扫角改为 `-90` 时，轨迹左右镜像。每段都要停稳并通过验收，路线才会继续。
 
-**`MotionStatus`**（`motion_exec` / `motion_wait` 返回）
+### 1.2 全局坐标导航
 
-| 枚举 | 含义 |
-|---|---|
-| `MOTION_OK` | 成功到点 |
-| `MOTION_ERR_RANGE` | 参数非法：弧线混了 dx/dy/dyaw 或半径≤0；平移+转向混用；rpm=0 或 >wheel_max_rpm |
-| `MOTION_ERR_BUSY` | 上一段还没结束就 `motion_exec` |
-| `MOTION_ERR_IMU` | IMU yaw 帧超过 `IMU_MAX_AGE_MS` 没更新 |
-| `MOTION_ERR_ODOM` | 里程计没基线/过期（>300ms） |
-| `MOTION_ERR_TIMEOUT` | 超时 abort，或重试耗尽后航向仍超差 |
-| `MOTION_ERR_NOT_INIT` | `motion_init` 没成功（参数不过关） |
-
-**`Pose`**：`x_mm, y_mm`（世界系，开机原点）、`yaw_deg`（连续累加的航向，开机方向 0）。
-
-**`MotionCfg`**（默认值 `MOTION_DEFAULT_CFG`，`motion_init` 拷一份进 `m.cfg`，运行中不改）
-
-| 字段 | 当前默认 | 含义 |
-|---|---|---|
-| `acc` | 244 | Emm_V5 驱动内部加速度档 1..255（`set_accel` 写驱动） |
-| `wheel_max_rpm` | 300 | 轮速/修正量上限；`motion_exec` 校验 rpm 不超过它 |
-| `default_rpm` | 300 | `MoveCmd.rpm == 0` 时的平移/弧线巡航轮速 |
-| `ramp_ms` | 500 | 加速斜率：`dv = v_cmd×TICK_MS/ramp_ms`，即 0→巡航速度的期望用时；0=不限 |
-| `yaw_kp` | 3.3 | 航向 P（rpm/deg） |
-| `yaw_ki` | 2.0 | 航向 I（rpm/(deg·s)）；只在 `wrap=1`（平移/settle）积，限幅 `YAW_I_MAX` |
-| `yaw_kd` | 4.5 | 航向 D（rpm/(deg/拍)，每拍误差差 × kd） |
-| `yaw_max_rpm` | 70 | 平移/settle 阶段航向修正限幅（平移时的 w 上限） |
-| `turn_max_rpm` | 60 | 纯转向的默认最大轮速（`MoveCmd.rpm==0` 时） |
-| `yaw_tol_deg` | 0.2 | 航向到位容差：转向停轮条件、段尾是否算超差 |
-| `dist_tol_mm` | 3.0 | 平移/弧线距离到位容差（提前这么多停），同时从刹车曲线里扣掉 |
-| `lat_kp` | 2.0 | 横向修正增益（rpm/mm）：`v_lat = -lat_kp·lat_mm`；0=不纠 |
-| `lat_max_rpm` | 60 | 横向修正限幅 |
-| `yaw_sign` | +1 | `+w` 让 IMU yaw 增大填 +1，相反填 -1（校验只允许 ±1） |
-| `retry_max` | 2 | 段尾航向超差时原地转纠正的重试次数（应≤3） |
-| `settle_ms` | 150 | 平移/弧线到点后原地稳头时长 |
-
-**`MoveCmd`**（`motion_exec` 的入参，一次提交一段）
-
-| 字段 | 含义 |
-|---|---|
-| `dx_mm, dy_mm` | 车体系位移（dy 前进轴、dx 横移轴）；平移/斜走用 |
-| `dyaw_deg` | 相对提交时航向的角度；平移/弧线段必须 0；纯原地转向用；纯转向支持任意角度，方向按符号走（+ 左转） |
-| `rpm` | 轮速：平移/弧线 = 巡航 rpm（0=`cfg.default_rpm`）；纯转向 = 最大转向 rpm（0=`cfg.turn_max_rpm`） |
-| `timeout_ms` | 整段超时上限；0 = 自动估（平移：名义时长+settle+3000+2000；转向：3000+abs(dyaw)×40） |
-| `arc_r_mm` | 弧线半径（>0），`arc_deg != 0` 时生效；此时 dx/dy/dyaw 必须 0 |
-| `arc_deg` | 弧线扫过角（+ 左弯，− 右弯）；起始切线沿车头，车头不转；弧长 = r·abs(arc_deg)(rad) |
-| `ramp_ms` | 本段加速斜坡 ms（平移/弧线）；0 = 用 `cfg.ramp_ms` |
-
-**`MoveResult`**（`motion_wait`/`motion_result` 返回，每段结束写一次）
-
-| 字段 | 含义 |
-|---|---|
-| `status` | 最终状态码 |
-| `dx_err_mm, dy_err_mm` | 段尾残差 = `tgt_x/y − pose.x/y`（世界系，里程计口径） |
-| `dyaw_err_deg` | 段尾航向残差 `wrap180(tgt_yaw − pose.yaw_deg)` |
-
-**对外函数**
-
-| 函数 | 作用 |
-|---|---|
-| `void motion_init(const MotionCfg* cfg)` | 校验并拷贝配置、`set_accel`、清空位姿/状态、置 `inited=1`；参数不合法（如 default_rpm=0 或 > wheel_max_rpm、yaw_kp≤0、yaw_tol≤0、retry_max>3）直接返回不 init |
-| `MotionStatus motion_exec(const MoveCmd* cmd)` | 非阻塞提交一段。做参数校验、算目标 yaw/目标点（弧线算终点）、定超时、`pid_reset`、`s_busy=1`。返回 OK 表示已开始；用 `motion_wait`/`motion_result` 取结果 |
-| `MoveResult motion_wait(uint32_t timeout_ms)` | 阻塞等 `s_busy` 清零；非 0 超时则 `motion_abort()` 报 TIMEOUT；返回 `motion_result()` |
-| `void motion_abort(void)` | 立即 `car_move(0,0,0)` 并 `finish_abort(MOTION_ERR_TIMEOUT)` |
-| `void motion_reset_pose(void)` | 位姿清零 + `raw_valid=0`（下一帧 IMU 当基准）；运动中调用直接忽略（`s_busy` 保护） |
-| `void motion_tick(void)` | **只从 TIM4 中断调**。每拍：IMU 采样 → 吃 odom 增量 → switch(phase) → 超时检查 |
-| `Pose motion_pose(void)` | 当前位姿（临界区拷贝） |
-| `MoveResult motion_result(void)` | 最近一段结果（临界区拷贝） |
-
-### 内部状态 `static struct { ... } m`（motion.c）
-
-| 字段 | 含义 |
-|---|---|
-| `cfg` | init 时拷入的配置 |
-| `inited` | 初始化成功标志（tick/exec 检查） |
-| `raw_valid`, `raw_last` | IMU raw yaw 上一帧值 |
-| `pose` | 世界系位姿，跨段连续积分 |
-| `phase` | `PH_IDLE / PH_MOVE / PH_TURN / PH_SETTLE` |
-| `tgt_x, tgt_y, tgt_yaw` | 本段终点/目标航向（世界系；弧线终点用曲率积分算） |
-| `ux_b, uy_b` | 目标方向单位向量（车体系）；直线恒定，弧线每拍按 `prog` 转（`(−sinψ, cosψ)`，ψ=κ·prog） |
-| `ux_w, uy_w` | 同一方向转世界系（用锁定 `tgt_yaw`），里程计投影/进度累计用 |
-| `arc_k` | 弧线曲率 κ = 扫角/弧长（有符号 1/mm），0 = 直线 |
-| `tgt_dist_mm` | 本段总长（直线 = abs(dx,dy)，弧线 = 弧长） |
-| `prog_mm` | 沿目标方向已走（里程计实测，`consume_odom` 累加） |
-| `lat_mm` | 垂直目标方向累计偏移（弧线=垂直切线的径向），`lat_cmd` 反馈用 |
-| `v_cmd_rpm` | 本段巡航速度上限 |
-| `v_now_rpm` | 当前指令速度（每拍被 dv 限幅后） |
-| `move_ms` | 本段已跑 ms（起步慢走段计时） |
-| `total_ms` | 整段（含 settle/重试）已跑 ms，用于超时 |
-| `settle_left` | PH_SETTLE 剩余 ms |
-| `timeout_ms` | 本段超时上限 ms |
-| `pid_err / pid_last / pid_out / pid_i` | 航向 PID 状态：本拍误差 / 上拍误差（D 用）/ 本拍输出 rpm / I 累加量 |
-| `ramp_ms` | 本段生效的加速斜坡 ms（`MoveCmd.ramp_ms` 优先） |
-| `turn_lim` | 本段生效的转向限幅 rpm（`MoveCmd.rpm` 优先） |
-| `launch_ms`, `launch_rpm` | 本段起步慢走段时长 / 上限 rpm（提交时按段长和巡航自动算） |
-| `retries` | 已重试次数 |
-| `res` | 最近结果（`MoveResult`） |
-
-### 内部函数（motion.c）
-
-| 函数 | 作用 |
-|---|---|
-| `wrap180(a)` | 折到 `[-180,180)`（`while` 减/加 360） |
-| `imu_sample()` | 检查 yaw 新鲜度 → `imu_scan` 取 `ang[2]` → 与 `raw_last` 差做 unwrap 累进 `pose.yaw_deg`。返回 0 = 帧超时 |
-| `consume_odom()` | 取 `odom_take_delta` 增量，按当前 yaw 转世界系积分进 `pose.x/y`；在 PH_MOVE/PH_SETTLE 时累计 `prog_mm` 和 `lat_mm` |
-| `pid_reset(wrap)` | 每段开头重置 PID：`pid_err=初始误差`（wrap 决定折不折）、`pid_last=pid_err`（首拍 D=0）、`pid_out=0`、`pid_i=0` |
-| `pid_step(out_limit, wrap)` | 算一拍 PID：`err=tgt_yaw−pose.yaw_deg`（wrap=1 折 ±180，wrap=0 连续误差）→ `de=err−pid_last` → `out=kp·err+kd·de(+pid_i，仅 wrap=1)` → 限幅 `±out_limit` 存 `pid_out` |
-| `lat_cmd()` | `v_lat = −lat_kp·lat_mm`，限幅 `±lat_max_rpm` |
-| `finish_residual()` | 把 `tgt−pose` 写进 `res.dx_err_mm/dy_err_mm/dyaw_err_deg` |
-| `finish_segment()` | 段尾：算残差；`abs(dyaw_err)>yaw_tol` 且 `retries<retry_max` → `retries++`、`pid_reset(0)`、切 PH_TURN 原地转回去重试；否则写 `status`（超差 → TIMEOUT）并 `phase=IDLE, s_busy=0` |
-| `finish_abort(st)` | 异常结束：算残差、写 `st`、回 IDLE/`s_busy=0` |
-
-### `motion_tick()` 各阶段
-
-**公共开头**：`!inited` 直接返回；`imu_sample()` 失败且 `s_busy` → 报 `MOTION_ERR_IMU`；`consume_odom()`；`!s_busy` 返回。
-
-**PH_MOVE**（直行/侧移/斜走/弧线）
-1. `odom_age_ms() > 300ms` → 停轮 abort `MOTION_ERR_ODOM`。
-2. 弧线：`ψ = arc_k·prog`，`ux_b=−sinψ, uy_b=cosψ`，再按 `tgt_yaw` 转世界系。
-3. `lead_mm = v_now_rpm·mm_tick·ODOM_LAG_TICKS`（`mm_tick = MM_S_PER_RPM·TICK_MS/1000` = 1rpm 每拍 mm）；`remaining = tgt_dist_mm − prog_mm − lead_mm`。
-4. 加速斜率 `dv = v_cmd·TICK_MS/ramp_ms`；减速斜率 `dv_dec = BRAKE_DECEL_MM_S2/MM_S_PER_RPM·TICK_MS/1000`（固定加速度）。
-5. 刹车曲线：`v_des = sqrt(2·dv_dec·(remaining−dist_tol)/mm_tick)`，上限 `v_cmd`。
-6. 起步慢走：`move_ms < launch_ms` 时用 smoothstep 封顶到 `launch_rpm·u²(3−2u)`；过了就放开给 dv 提到巡航速度。
-7. 速度限幅：`step = clamp(v_des − v_now_rpm, −dv_dec, +dv)`，`v_now_rpm += step`，下限 0。
-8. `v_lat = lat_cmd()`；`pid_step(yaw_max_rpm, 1)`；
-   `car_move((int)(ux_b·v − uy_b·v_lat), (int)(uy_b·v + ux_b·v_lat), (int)(pid_out·yaw_sign))`。
-9. `move_ms += TICK_MS`；`remaining <= dist_tol_mm` → 停轮，`settle_ms>0` 进 PH_SETTLE（`pid_reset(1)`），否则 `finish_segment()`。
-
-**PH_TURN**（原地转 / 重试）
-- `pid_step(turn_lim, 0)`（连续误差，方向由命令符号定）；
-- `w = (int)(pid_out·yaw_sign)`；`abs(pid_err) > yaw_tol` 且 `abs(w) < TURN_MIN_RPM` 则 按误差符号取 `±TURN_MIN_RPM`；
-- `car_move(0,0,w)`；`abs(tgt_yaw − pose.yaw_deg) <= yaw_tol` → 停轮 `finish_segment()`。
-
-**PH_SETTLE**（到点稳头，150ms）
-- 仍然 `pid_step(yaw_max_rpm, 1)` + `lat_cmd()`，`car_move` 只给横向修正和旋转修正（纵向不再给速度）；
-- `settle_left <= TICK_MS` → 停轮 `finish_segment()`，否则 `settle_left -= TICK_MS`。
-
-**收尾**：`s_busy` 还亮着就 `total_ms += TICK_MS`，`total_ms > timeout_ms` → 停轮 `finish_abort(MOTION_ERR_TIMEOUT)`。
-
-### 提交时（`motion_exec`）的行为
-
-1. `inited`/`cmd` 检查；`s_busy` 检查（BUSY）；`imu_sample()` 检查（IMU）。
-2. 算 `dist=abs(dx,dy)`、`adyaw=|dyaw|`、`is_arc=arc_deg!=0`、`transl=dist>=0.5 || is_arc`。
-3. 合法性：弧线不能混 dx/dy/dyaw 且 `arc_r_mm>0`；`transl && adyaw>0.01` 拒（不支持平移+转向）；空动作（`!transl && adyaw<yaw_tol`）不碰电机直接回报 OK 零残差。
-4. `tgt_yaw = pose.yaw + dyaw`；`c,s = cos/sin(pose.yaw)`；平移 `tgt_x/y = pose + R(yaw)·(dx,dy)`；弧线 `tgt = pose + R(yaw)·((cos sweep−1)/κ, sin sweep/κ)`（κ=扫角/弧长）。
-5. 平移/弧线分支：rpm 校验（0 或 >wheel_max → RANGE）、odom 就绪检查；初始化 `ux_b/uy_b/ux_w/uy_w`（弧线起步 (0,1)）、`arc_k`、`tgt_dist_mm`（弧长）、`prog/lat/v_now=0`、`v_cmd_rpm`、`ramp_ms`（MoveCmd 覆盖）、自动起步段（慢走距离=10% 段长封顶 50mm，慢走速度=12% 巡航且≥1rpm，`launch_ms=慢走距离/慢走线速`）、名义时长/超时。
-6. 转向分支：rpm 校验、`turn_lim`、`timeout = 3000 + adyaw×40`。
-7. `pid_reset(transl ? 1 : 0)`；`s_busy=1`。
-
-## 路线表
+上电置零时的车体中心是原点，初始右方为 +X，初始前方为 +Y，逆时针为正。坐标单位为 mm，航向单位为度。转动车头或再次按启动键时继续沿用这套坐标系。`ROUTE_SEGMENT` 根据数组长度计算步数。以下是当前固件的默认路线。
 
 ```c
-/* 字段顺序：dx_mm, dy_mm, turn_deg, arc_r_mm, arc_deg, rpm, ramp_ms, note（缺省用 0） */
 static const RouteStep demo[] = {
-    //  dx_mm     dy_mm  turn_deg   arc_r  arc_deg  rpm  ramp  note
-    {   0.0f,   300.0f,   0.0f,   0.0f,    0.0f,     0,    0,  "前进300" },       // dy 前进(+)/后退(-)
-    { -500.0f,    0.0f,   0.0f,   0.0f,    0.0f,     0,    0,  "侧移500" },       // dx 横移
-    {   0.0f,     0.0f,  90.0f,   0.0f,    0.0f,     0,    0,  "原地左转90" },    // 纯转向
-    {   0.0f,     0.0f,   0.0f, 300.0f,  -45.0f,     0,    0,  "右弧R300扫45" },  // 弧线：dx/dy/dyaw 必须 0
-    {   0.0f,  1000.0f,   0.0f,   0.0f,    0.0f,   200,  600,  "快走1m" },        // 本段 rpm/ramp 覆盖默认
+    ROUTE_GOTO(0, 500),            // 直线到 (0, 500)，保持锁定航向
+    ROUTE_FACE(90),                // 原地朝向初始左方
+    ROUTE_GOTO(300, 500),          // 沿世界 +X 移动，车头仍朝 90°
+    ROUTE_GOTO_POSE(0, 0, 0),      // 回到原点，停稳后转回初始朝向
 };
-static const RouteSegment seg = { demo, (int)(sizeof(demo)/sizeof(demo[0])) };
-route_run(&seg);
+static const RouteSegment seg = ROUTE_SEGMENT(demo);
 ```
 
-`RouteStep` 字段：`dx_mm, dy_mm, turn_deg, arc_r_mm, arc_deg, rpm, ramp_ms, note`；不用的项写 0（`note` 写 `""`）。
-`rpm`：平移/弧线 = 巡航轮速（0 用 `cfg.default_rpm`），纯转向 = 最大转向轮速（0 用 `cfg.turn_max_rpm`）；`ramp_ms` 本段加速斜坡（0 用 cfg）。同一步里平移段先走后接 `turn_deg`。
+每个目标在执行时根据最新里程计位姿重新计算。已在位置容差内（默认 3 mm）时跳过平移。绝对转向走最短角，指定多圈转动请用相对指令 `ROUTE_TURN`。组合动作转向后再次检查位置，超差返回 `MOTION_ERR_POSITION` 并停止路线。
 
-## 状态与灯
+绝对点可与相对动作分步混用。导航依靠轮编码器和 IMU 推算位置，打滑会积累误差。
+### 1.3 混用自动选速与手动参数
 
-`MotionStatus`：`MOTION_OK / MOTION_ERR_RANGE / MOTION_ERR_BUSY / MOTION_ERR_IMU / MOTION_ERR_ODOM / MOTION_ERR_TIMEOUT / MOTION_ERR_NOT_INIT`。
-待机 LED 闪灯周期 = 上一圈结果：**50ms 翻转 = 成功，100ms 翻转 = 有一步报错**。
+同一个数组可以混用简写和指定字段的写法。以下示例演示怎样为个别路段覆盖参数。
 
-## 标定
+```c
+static const RouteStep example[] = {
+    ROUTE_FORWARD(500),
+    {.dy_mm = 2100, .profile = PROFILE_PRECISION},       // 长距离也用精确模式
+    {.dy_mm = 500, .profile = PROFILE_AUTO, .rpm = 120}, // 自动选曲线，指定巡航转速
+    {.dx_mm = 300, .turn_deg = 90, .turn_rpm = 40},     // 先右移，再原地左转
+    ROUTE_ARC(300, -45),
+};
+```
 
-- 里程计：`App/odom/odom.c` 的 `ODOM_GAIN_Y`（前进 1.070）、`ODOM_GAIN_X`（横移 1.147）；新值 = 当前值 × 实测 mm / 指令 mm。
-- 航向环：`yaw_kp/kd/ki` 在 `MOTION_DEFAULT_CFG`。
-- 调速度：`default_rpm`（受 `wheel_max_rpm` 上限校验）；加速手感：`ramp_ms`；刹车：`BRAKE_DECEL_MM_S2`。
+- `RouteStep` 中的 `turn_deg` 在平移或弧线结束后执行。组合动作的 `rpm` 控制平移，`turn_rpm` 控制后续转向。单独转向时使用 `rpm`。
+- 弧线必须提供正半径和非零扫角，不能同时填写非零的 `dx_mm`、`dy_mm`。
+- `ROUTE_SEGMENT` 的参数应为实际数组。异步执行期间，路线、步骤数组和 `RouteRunner` 都要保持有效。
 
-## 已知限制
+## 2. 自动选速
 
-- 里程计看不到整车横滑/打滑，横向修正只对轮子真滚出的偏移有效。
-- 当前不支持“平移+转向”同时（车身旋转的弧线）；弧线是车头不转的全向画弧。
-- 只有 IMU 绝对航向，长期运行有 6 轴融合 yaw 漂移。
-- 段尾位置残差（dist_tol=3mm）只记录不纠偏。
+方向、斜移、弧线和绝对航点的简写会设置 `PROFILE_AUTO`。直接填写 `RouteStep` 或 `MoveCmd` 时，**省略 `profile` 会使用 `PROFILE_DEFAULT`，沿用当前 `MotionCfg`**。
 
-## 作者
+[选速函数](App/motion/motion.c) 在提交动作时按下表顺序选择一次，制动过程中不会切换模式。直线按位移向量的长度判断，弧线按弧长判断。
 
-- GitHub：[tobmutescencey 李朋举](https://github.com/tobmutescencey)
-- 仓库：[tobmutescencey/NUETIAC2027PLUS-control](https://github.com/tobmutescencey/NUETIAC2027PLUS-control)
-- 项目：NUETIAC2027PLUS / nailong_control（电控）
+| 优先级 | 默认条件 | 选用模式 | 可调阈值 |
+|---|---|---|---|
+| 1 | 路径长度 ≤ 150 mm，或弧线半径 ≤ 250 mm | 精确 | `auto_precision_mm`、`auto_radius_mm` |
+| 2 | 纯前进或后退，且距离 ≥ 1900 mm | 快速 | `auto_fast_mm` |
+| 3 | 纯前进或后退，且距离 ≥ 800 mm | 提速 | `auto_sprint_mm` |
+| 4 | 弧长 > 150 mm 且半径 > 250 mm 的圆弧 | 快速弧线 | `auto_precision_mm`、`auto_radius_mm` |
+| 5 | 其余平移，包括长横移和长斜移 | 普通 | — |
+
+| 预设 | 巡航目标（RPM） | 加速 / 制动（mm/s²） | 加速 / 制动加加速度（mm/s³） | 最短停稳等待（ms） |
+|---|---:|---:|---:|---:|
+| 精确 `PROFILE_PRECISION` | 100 | 600 / 500 | 2500 / 2000 | 200 |
+| 普通 `PROFILE_NORMAL` | 180 | 1000 / 540 | 5000 / 1600 | 150 |
+| 提速 `PROFILE_SPRINT` | 250 | 2100 / 815 | 12000 / 2300 | 150 |
+| 快速弧线 `PROFILE_ARC_FAST` | 200 | 2000 / 1000 | 10000 / 4000 | 100 |
+| 快速 `PROFILE_FAST` | 300 | 2100 / 880 | 12000 / 2500 | 150 |
+
+**巡航目标不等于实车峰值。** 规划器还会考虑制动距离、各轮转速上限和弧线半径。原地转向单独使用航向 PD，默认上限为 60 RPM。
+
+### 2.1 关于修改选速行为
+
+| 需求 | 修改位置 |
+|---|---|
+| 首次试车时关闭自动快速模式 | 在 [motion.h](App/motion/motion.h) 的 `MOTION_DEFAULT_CFG` 中把 `auto_fast_mm` 设为 0。此时长直线仍可选提速档。若也要禁用自动提速，将 `auto_sprint_mm` 设为 0。手动指定的档位仍然有效 |
+| 只调整某一步 | 在该步填写 `profile`、`rpm` 或 `ramp_ms`。非零 `rpm` 覆盖所选模式的巡航目标 |
+| 调整自动选中的各档模式 | 修改 [motion.c](App/motion/motion.c) 中 `path_limits()` 对应的预设 |
+| 使用自定义加速度、制动和停稳参数 | 配置 `MotionCfg`，在该步省略 `profile` 或显式指定 `PROFILE_DEFAULT` |
+
+- 作者提示：自动选速只依据路线几何信息，无法感知载荷、地面附着力或障碍物。
+
+## 3. 构建
+
+固件构建需要 CMake 3.22 或更高版本、Ninja 和 Arm GNU 工具链（`arm-none-eabi-gcc`）。在仓库根目录执行以下命令。
+
+```sh
+cmake --preset Debug
+cmake --build --preset Debug
+
+cmake --preset Release
+cmake --build --preset Release
+```
+
+[构建预设](CMakePresets.json) 使用 [交叉编译工具链配置](cmake/gcc-arm-none-eabi.cmake)。输出分别位于 `build/Debug/` 和 `build/Release/`，包括 `nailong_control.elf`、`.hex` 和 `.bin`。构建命令不会自动烧录。
+
+
+## 4. 运动控制
+
+### 4.1 从路线到四轮指令
+
+```mermaid
+flowchart TD
+    A["主循环 · route_start / route_poll"] --> B["motion_exec · 选择模式并规划轨迹"]
+    B --> C["TIM4 · 每 20 ms 执行 motion_tick"]
+    D["IMU 航向"] --> C
+    E["编码器位置"] --> F["odom_tick · 位移与轮速"]
+    F --> C
+    C --> G["路径速度、横向 P、航向 PID / PD"]
+    G --> H["car_move · 四轮混控与限速"]
+    H --> I["逐轮 PI 与最终限速"]
+    F --> I
+    I --> J["SysTick · 每毫秒最多提交一帧"]
+    J --> K["CAN1 · 电机驱动器"]
+    K --> E
+```
+
+[路线调度器](App/route/route.c) 在主循环中调用 `route_start(&runner, &seg)`。返回 `MOTION_RUNNING` 后，反复调用 `route_poll(&runner)` 直至成功或失败。阻塞接口 `route_step()` 和 `route_run()` 可用于单步调试。
+
+[运动状态机](App/motion/motion.c) 在四个阶段之间切换。
+
+| 阶段 | 控制行为 | 退出条件 |
+|---|---|---|
+| `PH_IDLE` 待机 | 更新位姿，等待动作提交 | 接受平移、弧线或转向指令 |
+| `PH_MOVE` 平移 | 跟踪 S 曲线，用里程计修正进度和横向偏差，用 IMU 保持航向 | 规划时间结束，提交零速并进入停稳阶段 |
+| `PH_TURN` 转向 | 使用连续航向误差做 PD，容差外最小指令为 1 RPM | 进入角度容差或单次纠偏达到 1200 ms，转入停稳阶段 |
+| `PH_SETTLE` 停稳 | 保持零速，跳过首拍旧反馈，检查四轮速度 | 等满配置时间且连续两拍各轮绝对转速 ≤ 2 RPM，执行段尾验收 |
+
+停稳后若航向误差超过 0.2°，默认最多原地纠偏两次。世界坐标系下的二维位置残差 `hypot(dx_err_mm, dy_err_mm)` 默认要求不超过 3 mm。仅快速弧线档放宽至 8 mm，设置 `arc_fast_tol_mm = 0` 可恢复通用容差。需要原有弧线速度时可显式指定 `PROFILE_NORMAL`。
+
+当前 `app.c` 将 `cfg.position_retry_mm` 设为 15。直线段停稳且航向合格后，若位置误差大于 3 mm 且不超过 15 mm，底盘会沿误差方向低速补走一次，可能前进、后退或横移。补偿曲线峰值在 FAST 档不超过 30 mm/s，其他档不超过 40 mm/s，沿用原终点和整段超时限制。再次停稳后仍须通过验收。初次误差超过 15 mm、补偿后仍超差或弧线位置超差时，路线停止，LED3 每组闪 8 次。`last_move.correction_mm` 记录该动作开始补偿时的误差长度，0 表示没有补偿。
+
+### 4.2 七段 S 曲线与位置反馈
+
+[scurve.c](App/motion/scurve.c) 在动作提交时规划加速、巡航和制动。加速与制动各有三个阶段，依次改变加速度、保持加速度、将加速度平滑收回到零。
+
+对速度变化量为 `v` 的单侧过程，给定加速度上限 `A` 和加加速度上限 `J`，峰值加速度为 `a = min(A, √(vJ))`，持续时间为 `T = a/J + v/a`，所需距离为 `vT/2`。规划器分别计算加速距离和制动距离。行程不足时，用二分法降低峰值速度，短行程可能没有匀速段或恒加速度段。
+
+每个控制周期取中点参考速度。沿路径的反馈增益为 7 s⁻¹（FAST 前后直行主段为 6 s⁻¹），修正幅度限制在参考速度的 ±8%，前后直行时提速档为 ±16%、快速档为 ±22%，快速弧线也为 ±22%，停车后的位置补偿仍为 ±8%。比较位置时考虑 24 ms 标称采样延迟和 0–80 ms 的电机响应延迟估计。弧线按绕圆心的实测转角累计进度，用半径误差做横向反馈。曲线约束作用于路径参考值，混控、整数取整和驱动器响应仍会改变单轮的实际速度。
+
+### 4.3 控制环与时序
+
+- **航向与横移**　平移时航向 PID 使用折算到 `[-180°, 180°)` 的误差，微分项按每周期误差变化计算并低通滤波。积分贡献限制在 ±20 RPM，输出饱和时抑制同向积分。横向 P 使用 `-lat_kp × lat_mm`。制动期间，两项各自的修正上限从当前速度的 25% 平滑降至 15%。提速和快速模式前后直行时，整个制动段都会平滑横移和转向修正。每拍应用当前指令与上拍滤波值之差的 25%，滤波值与当前指令的偏差最多为 1.5 RPM，换向时先清零旧值。取整前，横移修正向零收缩 0.75 RPM（快速档 0.85 RPM），转向修正向零收缩 0.30 RPM。速度从 75 降至 40 RPM 时，提速档横移收缩量平滑增至 0.85 RPM，两档转向收缩量均增至 0.90 RPM，减少左右交替纠偏。停稳后的补偿和原地转向不受影响。
+- **四轮速度**　混控后先按比例限速。各轮 PI 独立工作，Kp 为 0.20，Ki 为 1.00，误差滤波时间常数为 40 ms。有效同向反馈在加减速时也参与修正。绝对误差小于 25 RPM 才允许积分，变速时降低积分权重。修正量上限取 30 RPM 和参考转速绝对值 15% 中的较小者。通常每周期修正变化不超过 1 RPM，停车、换向和限幅收紧时可更快回落。输出前再次限速。
+- **快速档峰值跟踪**　快速档前后直行或快速弧线达到规划峰值且里程计反馈有效时，若进度落后量折算为峰值速度下的时间超过 10 ms，每拍最多将曲线推进量减少 10 ms。控制周期和整段超时不变。
+- **纯横移制动**　车体 X 轴按原曲线减速，Y 轴前后纠偏按每拍 30% 滤波，滤波状态每拍最多变化 1 RPM。偏差换向时恢复 0.8 RPM 死区，持续同向时逐拍减小死区。航向修正也经过滤波，停稳后的补偿与原地转向保持原逻辑。
+- **斜行制动**　对垂直于行进方向的纠偏分量使用同样的滤波和死区，再将速度分解到车体 X、Y 轴。航向修正同步滤波，持续同向的偏差仍能逐步纠正。
+- **前后直线制动**　当四轮同向且均有非零指令时，在轮速 PI 和取整后对四轮施加相同的转速偏移，抑制平均纵向指令回升和骤降，同时保留航向与横移差速。每 20 ms 的平均降速目标上限在普通模式为 3 RPM，在提速和快速模式为 5 RPM。两个档位的恒减速段分别按约 3 和 3.2 RPM/拍规划。控制器根据前两拍实际下发的四轮指令，把相邻两拍平均降速量的变化限制在 1 RPM 以内。进入制动时上一拍的加速量按零处理，单轮速度和方向限制优先，单轮仍可因纠偏而提速。停车、换向、位置补偿和弧线不走这项限制。
+- **编码器同步**　TIM4 先执行 `odom_tick()`。四轮回帧不完整、最旧样本超过 22 ms、时间差超过 6 ms 或位置突跳时跳过本次结算。下一组有效差分仍覆盖漏帧期间的位移。轮速反馈要求四轮各自采样间隔都在 18–22 ms 内。
+- **CAN 调度**　每周期先排队查询四轮位置，再按运动状态决定速度输出。[SysTick](Core/Src/stm32f4xx_it.c) 等待上一邮箱发送成功后才提交下一帧。同轮查询与指令标称相隔 4 ms，因此第 k 拍的轮速差分按第 k−3 拍目标的 20% 和第 k−2 拍目标的 80% 对齐。
+
+
+## 5. 调参与标定
+
+[运动配置](App/motion/motion.h) 的默认值由 `MOTION_DEFAULT_CFG` 给出。初始化时 `motion_init()` 会复制配置。下面的路径参数适用于 `PROFILE_DEFAULT`，其余五种预设的路径参数见[自动选速](#2-自动选速)。
+
+| 参数 | 默认值 | 作用 |
+|---|---:|---|
+| `default_rpm` | 180 RPM | 默认巡航目标 |
+| `accel_mm_s2` / `decel_mm_s2` | 1000 / 850 | 路径加速与制动强度，单位 mm/s² |
+| `accel_jerk_mm_s3` / `decel_jerk_mm_s3` | 5000 / 4000 | 加速度变化快慢，单位 mm/s³ |
+| `settle_ms` | 150 ms | 停轮后最短等待时间，按 20 ms 周期检查，通常需 8 拍 |
+
+以下设置对各模式共用。
+
+| 参数 | 默认值 | 作用 |
+|---|---:|---|
+| `wheel_max_rpm` | 300 RPM | 四轮最终指令的绝对值上限 |
+| `acc` | 244 | Emm_V5 驱动器内部加速度档位，范围 1–255，与路径加速度单位不同 |
+| `ramp_ms` | 0 | 非零时以巡航速度除以该时间得到额外加速度上限，取两种上限中的较小值 |
+| `yaw_kp` / `yaw_ki` / `yaw_kd` | 3.3 / 2.0 / 4.5 | 航向比例、积分、微分增益。原地转向不使用积分 |
+| `yaw_d_filter_ms` | 40 ms | 航向微分项的一阶低通时间常数，设为 0 关闭滤波 |
+| `yaw_max_rpm` / `turn_max_rpm` | 70 / 60 RPM | 平移时的航向修正上限 / 原地转向默认上限 |
+| `yaw_sign` | +1 | 正旋转指令使 IMU 航向增大时取 +1，反之取 −1 |
+| `lat_kp` / `lat_max_rpm` | 2.0 RPM/mm / 60 RPM | 横向偏差增益与修正上限 |
+| `yaw_tol_deg` / `dist_tol_mm` | 0.2° / 3 mm | 停稳后的航向和平面位置容差 |
+| `position_retry_mm` | 配置默认 0，当前应用 15 | 直线位置补偿的误差上限，单位 mm，0 禁用 |
+| `retry_max` | 2 | 段尾航向纠偏次数上限，允许 0–3 次 |
+
+
+### 5.1 里程计标定与回原点验证
+
+| 标定指令 | 标定前地面实测 | 原增益 | 当前增益 |
+|---|---:|---:|---:|
+| `ROUTE_FORWARD(1500)` | 1450 mm | 1.070 | `ODOM_GAIN_Y = 1.034333` |
+| `ROUTE_LEFT(1500)` | 1315 mm | 1.14704 | `ODOM_GAIN_X = 1.005572` |
+
+本次用目标距离近似里程计距离，分别计算两轴增益。斜行倍率 `ODOM_DIAGONAL_X_SCALE` 为 `1.0`，斜行沿用两轴标定。旋转实测准确，继续使用原航向参数。[当前标定参数](App/odom/odom.h)
+
+复测回原点时，从同一地面标记和朝向上电，用停车后车体中心到标记的距离评估回零误差。调试器中的 `last_route.end` 和成功完成后的 LED3 快闪反映固件的里程计和航向验收结果。需要单独复测斜行时，可用 `ROUTE_MOVE(1000, 1000)` 测量地面 X、Y 投影。
+
+## 6. 运动接口
+
+`MoveCmd` 每次只提交一个动作。默认的 `MOVE_RELATIVE` 模式使用 `dx_mm`、`dy_mm` 表示直线位移，使用 `arc_r_mm`、`arc_deg` 表示弧线，或用 `dyaw_deg` 表示相对锁定航向的转角。绝对模式 `MOVE_TO_XY` 读取 `target.x_mm` 和 `target.y_mm`，`MOVE_TO_YAW` 读取 `target.yaw_deg`。先平移再转向可用路线层的 `ROUTE_GOTO_POSE`。超时字段 `timeout_ms` 为 0 时，固件根据曲线时长或转角、停稳时间及重试预算自动估算。非零值覆盖整段预算。[运动层接口](App/motion/motion.h)
+
+| 接口 | 使用说明 |
+|---|---|
+| `motion_init(&cfg)` | 初始化控制器、轮速上限和位姿。配置无效时后续提交返回 `MOTION_ERR_NOT_INIT` |
+| `motion_exec(&cmd)` | 非阻塞提交。先检查返回值，`MOTION_OK` 表示已接受指令，最终结果另行读取 |
+| `motion_is_busy()` / `motion_result()` | 查询执行状态和最近一次动作结果。动作进行时结果为 `MOTION_RUNNING` |
+| `motion_wait(timeout_ms)` | 阻塞并返回 `MoveResult`。传 0 表示不另外设置等待超时，动作自身仍有超时限制 |
+| `motion_abort()` | 清除待发指令并请求零速，绕过正常制动曲线。恢复期间拒绝新动作 |
+| `motion_pose()` / `motion_reset_pose()` | 读取世界坐标位姿，或在空闲时清零并以下一帧航向为基准 |
+| `motion_tick()` | 只由 TIM4 控制中断调用 |
+
+上电置零时全局目标航向为 0°。相对平移和弧线以每段起点及锁定航向为基准。绝对航点以世界坐标为目标，平移过程中同样保持锁定航向。例如，前进结束实测为 0.15°，后退仍以 0° 为目标。若后退停稳时读数为 0.30°，会触发航向纠偏。编码器里程误差和 IMU 漂移会影响世界坐标估计。
+
+相对转向按指令角度累加，支持跨越 ±180° 和多圈转动。绝对转向按当前航向计算最短角度。主动转向通过航向验收后会更新全局目标，超时、中止和自动纠偏都保留原目标。重新按键运行路线也会沿用该目标。需要重新定义零度时，在空闲状态调用 `motion_reset_pose()`，该操作同时清零位置。调试器中可对照 `m.locked_yaw`、`m.tgt_yaw` 和 `m.pose.yaw_deg` 查看已锁定目标、本段目标与实测航向。
+
+## 7. 故障排查
+
+
+| 现象 | 调试器中查看 |
+|---|---|
+| LED1 每 200 ms 翻转 | `boot_fault` 指示启动失败环节，分别为 CAN 初始化、IMU 探测与配置、置零等待或 TIM4 启动 |
+| 待机时 LED3 每 50 ms 翻转 | 初始待机或上一条路线成功 |
+| 待机时 LED3 分组短闪 | 每 180 ms 翻转一次，组间停 1.4 秒。数两次长停顿之间的完整闪烁次数，当前 CAN 故障优先显示 |
+| 控制周期疑似超期 | 查看 `control_max_cycles` 与 `control_overruns`。168 MHz 下 20 ms 对应 3,360,000 个周期 |
+
+LED3 每组闪 8 次时，同时看 LED1。每组闪 1 次表示已补走但仍超差，闪 2 次表示未补走。若失败动作是平移，先检查初次误差是否超过 15 mm。若失败发生在 `ROUTE_GOTO_POSE` 的转向后，检查原地转向是否引入了位置偏差。
+
+LED3 每组闪烁次数对应 `MotionStatus` 数值。1 次参数非法，2 次运动忙，3 次 IMU 超时，4 次里程计异常，5 次运动超时或航向纠偏失败，6 次未初始化，7 次 CAN 故障，8 次位置超差，9 次未确认停稳。
+
+`last_route.step` 从 0 开始，失败时指向出错步骤，成功时等于总步数。`last_move` 保存路线结束时最近的动作结果。组合动作最后一次结果通常对应转向。运行中用 `motion_result()` 查看当前动作的 `profile`，结束后查看 `end_phase`、`retries`、`odom_age_ms` 和 `stop_confirmed`。位置残差 `dx_err_mm`、`dy_err_mm` 为世界系目标减实测，`dyaw_err_deg` 折算至 `[-180°, 180°)`。
+
+| 状态码 | 排查方向 |
+|---|---|
+| `MOTION_ERR_RANGE` | 检查弧线半径、互斥字段、速度上限和模式编号 |
+| `MOTION_ERR_BUSY` | 上一个动作仍在执行，检查是否重复提交 |
+| `MOTION_ERR_NOT_INIT` | 检查 `motion_init()` 的配置值及初始化顺序 |
+| `MOTION_ERR_IMU` | 未收到有效航向，或超过 250 ms 未更新。检查 USART2 和 IMU 输出 |
+| `MOTION_ERR_ODOM` | 四轮基线未建立或连续 60 ms 未有效结算。检查各轮地址、回帧时间差和位置跳变 |
+| `MOTION_ERR_POSITION` | 平面残差超过容差。核对标定、打滑及制动过程 |
+| `MOTION_ERR_STOP` | 停稳等待后额外 600 ms 仍未确认停轮，或上次异常停车仍在恢复 |
+| `MOTION_ERR_TIMEOUT` | 整段超时、纠偏次数耗尽，或主动调用了 `motion_abort()` |
+| `MOTION_ERR_CAN` | 查看 [CAN 故障枚举](App/can_ZDT/can_zdt.h)，检查发送队列、邮箱、提交结果、发送时限与控制心跳 |
+
+**CAN 故障会锁定到复位。** 固件丢弃常规指令，轮流尝试向四个地址发送零速。若总线断开或处理器停止运行，软件无法保证实车停车。先确认车辆已停稳并排除故障，再复位。编码器只能反映轮子转动，不能单独确认车身是否滑移，也不能保证地面定位精度达到 3 mm。
+
+## 8. 作者与仓库
+
+- 作者 [李朋举（tobmutescencey）](https://github.com/tobmutescencey)
+- 仓库 [NUETIAC2027PLUS-control](https://github.com/tobmutescencey/NUETIAC2027PLUS-control)

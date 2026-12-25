@@ -5,6 +5,6 @@
 
 extern CAN_HandleTypeDef hcan1;
 
-void can_bus_init(void);
+uint8_t can_bus_init(void);
 
 #endif

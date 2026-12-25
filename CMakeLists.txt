@@ -1,48 +1,48 @@
 cmake_minimum_required(VERSION 3.22)
 
 #
-# This file is generated only once,
-# and is not re-generated if converter is called multiple times.
+# 此文件仅在首次运行转换工具时生成，
+# 后续再次运行不会覆盖已有文件。
 #
-# User is free to modify the file as much as necessary
+# 可按项目需要自行修改。
 #
 
-# Setup compiler settings
+# 配置编译器
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 
 
-# Define the build type
+# 设置构建类型
 if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE "Debug")
 endif()
 
-# Set the project name
+# 设置项目名称
 set(CMAKE_PROJECT_NAME nailong_control)
 
-# Enable compile command to ease indexing with e.g. clangd
+# 导出编译命令，便于 clangd 等工具建立索引
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 
-# Core project settings
+# 项目基本设置
 project(${CMAKE_PROJECT_NAME})
 message("Build type: " ${CMAKE_BUILD_TYPE})
 
-# Enable CMake support for ASM and C languages
+# 启用汇编和 C 语言支持
 enable_language(C ASM)
 
-# Create an executable object type
+# 创建可执行目标
 add_executable(${CMAKE_PROJECT_NAME})
 
-# Add STM32CubeMX generated sources
+# 引入 STM32CubeMX 生成的源文件
 add_subdirectory(cmake/stm32cubemx)
 
-# Link directories setup
+# 设置链接器的库搜索目录
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined library search paths
+    # 在此添加自定义库搜索路径
 )
 
-# Add sources to executable
+# 为可执行目标添加源文件
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/app.c
     App/Serial.c
@@ -57,12 +57,13 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/imu/imu.c
     App/imu/wit_c_sdk.c
     App/motion/motion.c
+    App/motion/scurve.c
     App/odom/odom.c
     App/route/route.c
     App/app_irq.c
 )
 
-# Add include paths
+# 添加头文件搜索路径
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App
     App/Hardware
@@ -74,19 +75,19 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App/route
 )
 
-# Add project symbols (macros)
+# 添加项目宏定义
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # Add user defined symbols
+    # 在此添加自定义宏
 )
 
-# Remove wrong libob.a library dependency when using cpp files
+# 使用 C++ 源文件时，移除错误引入的 libob.a 依赖
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
 
-# Add linked libraries
+# 指定链接库
 target_link_libraries(${CMAKE_PROJECT_NAME}
     stm32cubemx
 
-    # Add user defined libraries
+    # 在此添加自定义库
 )
 
 # ---------------------------------------------------------------------------

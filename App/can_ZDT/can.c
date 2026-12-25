@@ -1,6 +1,6 @@
 #include "can_zdt.h"
 
-/* Emm V5 bxCAN example by ZHANGDATOU: HAL transport adaptation. */
+/* 基于 ZHANGDATOU 的 Emm V5 bxCAN 示例，将传输层适配到 HAL。 */
 __IO CAN_t can = {0};
 
 /* 应用层回帧钩子（默认空实现；odom.c 里覆盖成强符号来解析 S_CPOS 回帧） */
@@ -18,13 +18,13 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan) {
     if (hcan != &hcan1) {
         return;
     }
-    /* Consume exactly one frame per IRQ, matching the original handler. */
+    /* 沿用原中断处理方式，每次中断只读取一帧。 */
     if (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &header, data) != HAL_OK) {
         return;
     }
 
     can.CAN_RxMsg.IDE = (uint8_t)header.IDE;
-    /* The inactive identifier retains its previous value in the SPL code. */
+    /* 与原标准外设库（SPL）实现一致，本帧未使用的标识符字段保留原值。 */
     if (header.IDE == CAN_ID_STD) {
         can.CAN_RxMsg.StdId = header.StdId;
     } else {
@@ -37,53 +37,125 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan) {
         can.CAN_RxMsg.Data[index] = data[index];
     }
     can.rxFrameFlag = true;
+    if (header.IDE != CAN_ID_EXT || header.RTR != CAN_RTR_DATA || header.DLC > 8)
+        return;
     can_OnRxFrame(can.CAN_RxMsg.ExtId, can.CAN_RxMsg.Data, can.CAN_RxMsg.DLC);
 }
 
-void can_SendCmd(__IO uint8_t* cmd, uint8_t len) {
-    __IO uint8_t i = 0, j = 0, k = 0, l = 0, packNum = 0;
-    CAN_TxHeaderTypeDef header;
-    uint8_t data[8];
-    uint32_t mailbox;
-    uint8_t index;
+/* TIM4 每批生成 4 帧 CPOS 查询和 4 帧速度指令，SysTick 每毫秒发送一帧。
+ * 同一时刻只允许一个邮箱待发送，避免 CAN 标识符仲裁打乱帧顺序。
+ * 保持发送中断关闭，由本服务统一处理 RQCP 和 TXOK 标志。 */
+#define TX_CAP 12U
+static MotorCanTxFrame queue[TX_CAP];
+static uint8_t head, count, watching, stop_index;
+static uint32_t pending, sent_ms, control_ms, queued_ms;
+static volatile MotorCanFault fault;
 
-    j = len - 2;
-    while (i < j) {
-        k                     = j - i;
-        can.CAN_TxMsg.StdId   = 0x00;
-        can.CAN_TxMsg.ExtId   = ((uint32_t)cmd[0] << 8) | (uint32_t)packNum;
-        can.CAN_TxMsg.Data[0] = cmd[1];
-        can.CAN_TxMsg.IDE     = CAN_ID_EXT;
-        can.CAN_TxMsg.RTR     = CAN_RTR_DATA;
+MotorCanFault can_fault(void) { return fault; }
 
-        if (k < 8) {
-            for (l = 0; l < k; l++, i++) {
-                can.CAN_TxMsg.Data[l + 1] = cmd[i + 2];
-            }
-            can.CAN_TxMsg.DLC = k + 1;
-        } else {
-            for (l = 0; l < 7; l++, i++) {
-                can.CAN_TxMsg.Data[l + 1] = cmd[i + 2];
-            }
-            can.CAN_TxMsg.DLC = 8;
-        }
-
-        header.StdId              = can.CAN_TxMsg.StdId;
-        header.ExtId              = can.CAN_TxMsg.ExtId;
-        header.IDE                = can.CAN_TxMsg.IDE;
-        header.RTR                = can.CAN_TxMsg.RTR;
-        header.DLC                = can.CAN_TxMsg.DLC;
-        header.TransmitGlobalTime = DISABLE;
-        for (index = 0; index < 8; ++index) {
-            data[index] = can.CAN_TxMsg.Data[index];
-        }
-        /* 只有 3 个发送邮箱；50ms 一拍里 odom 4 条读请求 + 4 帧轮速会撞邮箱。
-         * 等空位（有界，总线挂了不至于死在中断里），不再靠调用方在外面 delay。 */
-        for (uint32_t guard = 0;
-             HAL_CAN_GetTxMailboxesFreeLevel(&hcan1) == 0u && guard < 20000u; ++guard) {
-        }
-        (void)HAL_CAN_AddTxMessage(&hcan1, &header, data, &mailbox);
-        ++packNum;
+/* 调用前须屏蔽中断。若正在取消发送，
+ * 须等邮箱释放后再提交下一帧。 */
+void can_cancel_pending(void) {
+    head = count = 0;
+    if (pending) {
+        if (HAL_CAN_IsTxMessagePending(&hcan1, pending))
+            HAL_CAN_AbortTxRequest(&hcan1, pending);
+        pending = 0;
     }
 }
 
+static void trip(MotorCanFault reason) {
+    if (!fault)
+        fault = reason;
+    can_cancel_pending();
+}
+
+void can_control_tick(void) {
+    const uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    control_ms = HAL_GetTick();
+    watching = 1;
+    /* 主循环可能刚在 TIM4 中断前中止运动，将四帧停车指令放入队列。 */
+    if (!fault && count && control_ms - queued_ms >= 12U)
+        trip(CAN_FAULT_DEADLINE);
+    __set_PRIMASK(pm);
+}
+
+void can_SendCmd(__IO uint8_t* cmd, uint8_t len) {
+    const uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    if (!fault) {
+        if (len < 3 || (len - 2U + 6U) / 7U > TX_CAP - count) {
+            trip(CAN_FAULT_QUEUE);
+        } else {
+            if (!count)
+                queued_ms = HAL_GetTick();
+            uint8_t part = 0;
+            for (unsigned i = 2; i < len;) {
+                MotorCanTxFrame f = {.ExtId = ((uint32_t)cmd[0] << 8) | part++,
+                                     .IDE = CAN_ID_EXT, .RTR = CAN_RTR_DATA, .DLC = 1};
+                f.Data[0] = cmd[1];
+                while (i < len && f.DLC < 8)
+                    f.Data[f.DLC++] = cmd[i++];
+                queue[(head + count++) % TX_CAP] = f;
+            }
+        }
+    }
+    __set_PRIMASK(pm);
+}
+
+static void pump(uint32_t now) {
+    if (watching && !fault && now - control_ms > 40U)
+        trip(CAN_FAULT_CONTROL);
+    if (pending) {
+        if (HAL_CAN_IsTxMessagePending(&hcan1, pending)) {
+            if (now - sent_ms >= 4U)
+                trip(CAN_FAULT_DEADLINE);
+            return;
+        }
+        const uint32_t ok = pending == CAN_TX_MAILBOX0 ? CAN_TSR_TXOK0
+                          : pending == CAN_TX_MAILBOX1 ? CAN_TSR_TXOK1 : CAN_TSR_TXOK2;
+        pending = 0;
+        if (!(hcan1.Instance->TSR & ok))
+            trip(CAN_FAULT_TX);
+    }
+    if (!count && !fault)
+        return;
+    if (HAL_CAN_GetTxMailboxesFreeLevel(&hcan1) != 3U) {
+        if (!fault)
+            trip(CAN_FAULT_SUBMIT);
+        return;
+    }
+    MotorCanTxFrame f;
+    if (fault) {
+        /* 故障锁存至复位。即使控制周期丢失，也要持续向四个地址轮流发送
+         * F6 停车指令（0 RPM，立即执行，无需同步）。 */
+        f = (MotorCanTxFrame){.ExtId = (uint32_t)(1U + stop_index) << 8,
+             .IDE = CAN_ID_EXT, .RTR = CAN_RTR_DATA, .DLC = 7,
+             .Data = {0xF6, 0, 0, 0, 0, 0, 0x6B}};
+        stop_index = (stop_index + 1U) % 4U;
+    } else {
+        f = queue[head];
+        head = (head + 1U) % TX_CAP;
+        --count;
+    }
+    CAN_TxHeaderTypeDef hdr = {.ExtId = f.ExtId, .IDE = f.IDE, .RTR = f.RTR, .DLC = f.DLC};
+    /* 所有邮箱均已空闲。复用邮箱前先清除上次发送的完成标志
+     * （向对应位写 1 清除）。 */
+    hcan1.Instance->TSR = CAN_TSR_RQCP0 | CAN_TSR_RQCP1 | CAN_TSR_RQCP2;
+    uint32_t box;
+    if (HAL_CAN_AddTxMessage(&hcan1, &hdr, f.Data, &box) != HAL_OK) {
+        trip(CAN_FAULT_SUBMIT);
+        return;
+    }
+    can.CAN_TxMsg = f;
+    pending = box;
+    sent_ms = now;
+}
+
+void can_service_ms(void) {
+    const uint32_t pm = __get_PRIMASK();
+    __disable_irq();
+    pump(HAL_GetTick());
+    __set_PRIMASK(pm);
+}

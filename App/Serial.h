@@ -2,10 +2,11 @@
 #define __SERIAL_H
 #include <stdint.h>
 
-/* USART1：树莓派链路，115200，帧格式 FF + 9 字节 + FE（无校验，旧协议原样） */
+/* USART1：树莓派链路，115200，FF + 载荷 + FE；保留原发送 7 字节、接收 9 字节 */
 extern uint8_t Serial_TxPacket[9];
 extern uint8_t Serial_RxPacket[9];
-extern uint8_t Serial_RxFlag;
+extern volatile uint8_t Serial_RxFlag;
+uint8_t Serial_Ready(void);
 extern volatile uint32_t Serial_RxTick;
 
 void Serial_Init(void);

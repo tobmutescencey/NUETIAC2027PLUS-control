@@ -1,7 +1,7 @@
 #ifndef NAILONG_BOARD_HAL_H
 #define NAILONG_BOARD_HAL_H
 #include "stm32f4xx_hal.h"
-/* Existing project integer aliases, not a standard-peripheral API layer. */
+/* 沿用项目原有的整数类型别名，不提供标准外设库接口。 */
 typedef uint8_t u8;
 typedef uint16_t u16;
 typedef uint32_t u32;

@@ -1,15 +1,9 @@
-/*
- * 车体控制流程（现在只有轮，没有雷达，按键也不分长短）：
- *   上电 → IMU 置零一次（yaw 原点，pose 清零；之后不再重置）→ 等启动键 → route_run(路线表)
- *   → 回等待按键再跑（位姿连续累积，相对开机原点）；待机 LED 闪灯周期 = 上一圈结果。
- * 路线表按 RouteStep 给（直行/侧移/斜走/弧线/原地转，可逐段给 rpm/ramp_ms）。
- * 机械臂 / 云台 / 视觉 / 雷达 / Pi 握手 / 规划接口 都还没进来，等后面重构。
- */
 #include "LED.h"
 #include "Serial.h"
 #include "app_irq.h"
 #include "board.h"
 #include "board_hal.h"
+#include "can_zdt.h"
 #include "delay.h"
 #include "imu.h"
 #include "motion.h"
@@ -18,74 +12,123 @@
 #include "switch_io.h"
 #include "wit_c_sdk.h"
 
-/* 等启动键按下（PC9：1 = 松开，0 = 按下）。按下即走，不分长短按。
- * blink_ms = 待机闪灯周期：50ms 上一圈成功，100ms 有一步报错（一眼分得清）；20ms 消抖。 */
-static void wait_start_press(uint16_t blink_ms) {
+/* 用调试器查看这些状态，避免在中断中发送串口数据。 */
+typedef enum { BOOT_OK, BOOT_CAN, BOOT_IMU, BOOT_ZERO, BOOT_TIMER } BootFault;
+volatile BootFault boot_fault;
+volatile RouteResult last_route;
+volatile MoveResult last_move;
+
+static void startup_failed(BootFault reason) {
+    boot_fault = reason;
     for (;;) {
-        while (switch_pressed() == 1) {
-            LED_Toggle2();
-            delay_ms1(blink_ms);
-        }
-        delay_ms1(20); // 消抖
-        if (switch_pressed() == 0) {
-            return;
-        }
+        LED_Toggle0();
+        HAL_Delay(200);
     }
 }
 
-/* 等两帧新数据（100Hz 约 20ms），超时 300ms 兜底；然后把 motion 位姿清零，
- * yaw 从置零后的下一帧重新起算。 */
-static void imu_wait_zeroed(void) {
-    const uint32_t t0 = HAL_GetTick();
-    for (int n = 0; n < 2; ++n) {
-        const uint32_t c = imu_angle_count;
-        while (imu_angle_count == c && HAL_GetTick() - t0 < 300u) {
-            delay_ms1(1);
-        }
+/* 按下和松开都要稳定 20 ms。每次运行后必须先松开按键才能再次启动，
+ * 启动失败或上电时按键已按下也一样。 */
+static uint8_t start_event(uint32_t now) {
+    static uint8_t raw, armed;
+    static uint32_t changed;
+    const uint8_t released = switch_pressed();
+    if (raw != released) {
+        raw     = released;
+        changed = now;
     }
-    delay_ms1(20); // 置零那一瞬间可能还有一帧旧数据在路上
+    if (now - changed < 20U)
+        return 0;
+    if (released)
+        armed = 1;
+    else if (armed) {
+        armed = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static uint8_t imu_wait_zeroed(void) {
+    const uint32_t start  = HAL_GetTick();
+    const uint32_t before = imu_angle_count;
+    while (imu_angle_count - before < 2U) {
+        if (HAL_GetTick() - start >= 300U)
+            return 0;
+        HAL_Delay(1);
+    }
+    HAL_Delay(20);
     motion_reset_pose();
+    return 1;
+}
+
+/* LED3 每组短闪次数等于 MotionStatus。长间隔分组，按键仍逐轮询采样。 */
+static void route_led(uint32_t now, MotionStatus status) {
+    static MotionStatus previous;
+    static uint32_t changed;
+    static unsigned edges;
+    if (status != previous) {
+        if (previous == MOTION_ERR_POSITION && (edges & 1U))
+            LED_Toggle0();
+        previous = status;
+        edges    = 0;
+        changed  = now;
+    }
+    if (status == MOTION_RUNNING)
+        return;
+    const uint32_t interval = status == MOTION_OK ? 50U : (edges ? 180U : 1400U);
+    if (now - changed < interval)
+        return;
+    /* LED3 闪 8 次时，LED1 同步闪 1 次表示已补偿，2 次表示未补偿。 */
+    if (status == MOTION_ERR_POSITION && edges < (last_move.correction_mm > 0 ? 2U : 4U))
+        LED_Toggle0();
+    LED_Toggle2();
+    changed = now;
+    if (status != MOTION_OK && ++edges == 2U * (unsigned)status)
+        edges = 0;
 }
 
 void app_run(void) {
-    /*
-            中断归属（app_irq.c）：
-                    1.TIM4 50ms → motion_tick，航向闭环常驻
-                    2.USART2 RX → 逐字节喂 WIT SDK（IMU）
-                    3.USART1 RX → 逐字节喂 Serial 帧状态机（树莓派）
-                    4.EXTI0(PA0) → 向树莓派发 0x72
-    */
     delay_init(168);
-    can_bus_init();      // CAN1：过滤器 + 启动 + RX0 中断（时钟/速率由 CubeMX 配）
-    odom_init();         // 四轮编码器里程计（S_CPOS 回帧在 CAN RX 中断里分派）
-    LED_Init();          // LED 指示灯
-    Serial_Init();       // USART1 115200：树莓派链路
-    Switch_Init();       // 启动键 PC9
-    imu_init();          // USART2：WIT 探测/解锁/100Hz
-    {
-        MotionCfg mcfg = MOTION_DEFAULT_CFG;
-        motion_init(&mcfg);
-    }
-    app_irq_init();      // TIM4 50ms 常驻中断（motion_tick）
+    LED_Init();
+    Serial_Init();
+    odom_init();
+    if (!can_bus_init())
+        startup_failed(BOOT_CAN);
+    if (!imu_init())
+        startup_failed(BOOT_IMU);
+    MotionCfg cfg         = MOTION_DEFAULT_CFG;
+    cfg.position_retry_mm = 15;
+    motion_init(&cfg);
+    if (WHT101_ANGLEZCali() != WIT_HAL_OK || !imu_wait_zeroed())
+        startup_failed(BOOT_ZERO);
+    if (!app_irq_init())
+        startup_failed(BOOT_TIMER);
 
-    WHT101_ANGLEZCali(); // 101 z 轴置零
-    imu_wait_zeroed();   // 等新帧后 motion_reset_pose()：pose 以这里为 (0,0,0)，之后连续累加
-
-    /* 跑完回等待按键：每圈重新执行路线，位姿不清零（一直相对开机原点）。
-     * 待机闪灯 = 上一圈结果：50ms（快）= 成功，100ms（慢）= 有一步报错 */
-    uint16_t blink_ms = 50;
+    static const RouteStep demo[] = {
+        ROUTE_GOTO(0, 500),       // 到达 (0, 1000)
+        ROUTE_FACE(90),           // 原地左转至 90°
+        ROUTE_GOTO(300, 500),     // 到达 (500, 1000)
+        ROUTE_GOTO_POSE(0, 0, 0), // 返回原点并恢复初始朝向
+    };
+    static const RouteSegment seg = ROUTE_SEGMENT(demo);
+    RouteRunner route             = {0};
     for (;;) {
-        /* 按一下启动键就走 */
-        wait_start_press(blink_ms);
-
-        static const RouteStep demo[] = {
-            {0.0f,  500.0f, 0.0f, 0.0f, 0.0f, 0, 0, "前进300"},
-            {0.0f, -500.0f, 0.0f, 0.0f, 0.0f, 0, 0, "后退300"},
-        };
-        static const RouteSegment demo_seg = {demo, (int)(sizeof(demo) / sizeof(demo[0]))};
-        const RouteResult rr               = route_run(&demo_seg);
-
-        blink_ms =
-            (rr.status != MOTION_OK) ? 100 : 50; // 失败待机 100ms 翻转(慢闪)，成功 50ms 翻转(快闪)
+        const uint32_t now = HAL_GetTick();
+        if (route.result.status == MOTION_RUNNING) {
+            if (route_poll(&route) != MOTION_RUNNING) {
+                last_route = route.result;
+                last_move  = route.last_move;
+            }
+        } else {
+            route_led(now, can_fault() ? MOTION_ERR_CAN : last_route.status);
+            if (start_event(now)) {
+                const MotionStatus st = route_start(&route, &seg);
+                route_led(now, st);
+                if (st != MOTION_RUNNING) {
+                    last_route = (RouteResult){.status = st};
+                    last_move  = (MoveResult){.status = st};
+                }
+            }
+        }
+        HAL_Delay(1);
     }
 }

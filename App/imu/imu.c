@@ -1,7 +1,7 @@
 #include "imu.h"
 #include "board_hal.h"
 #include "delay.h"
-#include "uart_hal.h"                 // Device header
+#include "uart_hal.h"                 // 串口设备头文件
 #include "wit_c_sdk.h"
 
 #define ACC_UPDATE   0x01
@@ -15,44 +15,33 @@ volatile uint32_t imu_angle_count  = 0;
 volatile uint32_t imu_angle_tick   = 0;
 static volatile char s_cDataUpdate = 0;
 const uint32_t c_uiBaud[10] = {0, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
-static void AutoScanSensor(void);
+static uint8_t AutoScanSensor(void);
 static void SensorUartSend(uint8_t* p_data, uint32_t uiSize);
 static void SensorDataUpdata(uint32_t uiReg, uint32_t uiRegNum);
 static void Delayms(uint16_t ucMs);
 void Usart2Init(unsigned int uiBaud); // 函数的提前声明
 
-void imu_init(void) {
+uint8_t imu_init(void) {
     WitInit(WIT_PROTOCOL_NORMAL, 0x50);
     WitSerialWriteRegister(SensorUartSend);
     WitRegisterCallBack(SensorDataUpdata);
     WitDelayMsRegister(Delayms);
-    Usart2Init(115200);
-    AutoScanSensor();
+    if (!AutoScanSensor())
+        return 0;
     /* 原 app.c 在 imu_init 之后做的两件事，收进这里：解锁写寄存器 + 输出率 100Hz */
-    WitWriteReg(KEY, KEY_UNLOCK);
+    if (WitWriteReg(KEY, KEY_UNLOCK) != WIT_HAL_OK)
+        return 0;
     delay_ms1(10);
-    WitWriteReg(RRATE, RRATE_100HZ);
+    if (WitWriteReg(RRATE, RRATE_100HZ) != WIT_HAL_OK)
+        return 0;
     delay_ms1(50);
+    return 1;
 }
 
 void Usart2Init(unsigned int uiBaud) {
-    GPIO_InitTypeDef gpio = {0};
-    __HAL_RCC_GPIOD_CLK_ENABLE();
-    __HAL_RCC_USART2_CLK_ENABLE();
-    gpio.Pin       = GPIO_PIN_5;
-    gpio.Mode      = GPIO_MODE_AF_PP;
-    gpio.Speed     = GPIO_SPEED_FREQ_HIGH;
-    gpio.Pull      = GPIO_PULLUP;
-    gpio.Alternate = GPIO_AF7_USART2;
-    HAL_GPIO_Init(GPIOD, &gpio);
-    gpio.Pin  = GPIO_PIN_6;
-    gpio.Pull = GPIO_NOPULL;
-    HAL_GPIO_Init(GPIOD, &gpio);
+    /* 由 MX_USART2_UART_Init 配置引脚和中断优先级。 */
     UART_HAL_Configure(&huart2, USART2, uiBaud);
     UART_HAL_ReceiveStart(&huart2);
-    HAL_NVIC_SetPriorityGrouping(NVIC_PRIORITYGROUP_2);
-    HAL_NVIC_SetPriority(USART2_IRQn, 0, 0);
-    HAL_NVIC_EnableIRQ(USART2_IRQn);
 }
 
 void Uart2Send(unsigned char* p_data, unsigned int uiSize) {
@@ -64,28 +53,12 @@ void Uart2Send(unsigned char* p_data, unsigned int uiSize) {
     UART_HAL_WaitComplete(&huart2);
 }
 
-static void ShowHelp(void) {
-    //	printf("\r\n************************	 WIT_SDK_DEMO	************************");
-    //	printf("\r\n************************          HELP           ************************\r\n");
-    //	printf("UART SEND:a\\r\\n   Acceleration calibration.\r\n");
-    //	printf("UART SEND:m\\r\\n   Magnetic field calibration,After calibration send:   e\\r\\n to
-    // indicate the end\r\n"); 	printf("UART SEND:U\\r\\n   Bandwidth increase.\r\n"); 	printf("UART
-    // SEND:u\\r\\n   Bandwidth reduction.\r\n"); 	printf("UART SEND:B\\r\\n   Baud rate
-    // increased to 115200.\r\n"); 	printf("UART SEND:b\\r\\n   Baud rate reduction to
-    // 9600.\r\n"); 	printf("UART SEND:R\\r\\n   The return rate increases to 10Hz.\r\n");
-    // printf("UART SEND:r\\r\\n   The return rate reduction to 1Hz.\r\n"); 	printf("UART
-    // SEND:C\\r\\n   Basic return content: acceleration, angular velocity, angle, magnetic
-    // field.\r\n"); 	printf("UART SEND:c\\r\\n Return content: acceleration.\r\n"); 	printf("UART
-    // SEND:h\\r\\n   help.\r\n");
-    //	printf("******************************************************************************\r\n");
-}
-
 static void SensorUartSend(uint8_t* p_data, uint32_t uiSize) { Uart2Send(p_data, uiSize); }
 
 static void Delayms(uint16_t ucMs) { delay_ms(ucMs); }
 
 static void SensorDataUpdata(uint32_t uiReg, uint32_t uiRegNum) {
-    int i;
+    uint32_t i;
     for (i = 0; i < uiRegNum; i++) {
         switch (uiReg) {
             //            case AX:
@@ -116,7 +89,7 @@ static void SensorDataUpdata(uint32_t uiReg, uint32_t uiRegNum) {
     }
 }
 
-static void AutoScanSensor(void) {
+static uint8_t AutoScanSensor(void) {
     int i, iRetry;
 
     for (i = 1; i < 10; i++) {
@@ -125,15 +98,15 @@ static void AutoScanSensor(void) {
         iRetry   = 2;
         do {
             s_cDataUpdate = 0;
-            WitReadReg(AX, 3);
+            WitReadReg(Roll, 3);
             delay_ms(100);
-            if (s_cDataUpdate != 0) {
-                ShowHelp();
-                return;
+            if (s_cDataUpdate & ANGLE_UPDATE) {
+                return 1;
             }
             iRetry--;
         } while (iRetry);
     }
+    return 0;
 }
 
 void imu_scan(float* fAcc, float* fGyro, float* fAngle) {
