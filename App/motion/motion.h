@@ -2,6 +2,8 @@
 #define MOTION_H
 
 #include <stdint.h>
+#include "pose.h"
+#include "control_config.h"
 
 typedef enum {
     MOTION_OK = 0,
@@ -19,11 +21,6 @@ typedef enum {
     MOTION_ERR_STOP,
     MOTION_RUNNING,
 } MotionStatus;
-
-typedef struct {
-    float x_mm, y_mm;           /* 世界系，起点为原点 */
-    float yaw_deg;              /* 连续角，开机方向为 0 */
-} Pose;
 
 typedef enum {
     PROFILE_DEFAULT = 0,        /* 沿用配置中的运动限制 */
@@ -45,7 +42,7 @@ typedef struct {
     float yaw_d_filter_ms;
     uint16_t auto_precision_mm; /* 短路径长度上限（含边界值） */
     uint16_t auto_radius_mm;    /* 小半径圆弧的半径上限（含边界值） */
-    uint16_t auto_sprint_mm; /* 前后直行自动提速的最短距离，0 表示禁用自动提速 */
+    uint16_t auto_sprint_mm;    /* 前后直行自动提速的最短距离，0 表示禁用自动提速 */
     uint16_t auto_fast_mm; /* 纯前进或后退时自动选用快速模式的最短距离，0 表示禁用自动快速模式 */
     float yaw_kp;          /* 航向 P（rpm/deg） */
     float yaw_ki;          /* 航向 I（rpm/(deg·s) */
@@ -60,35 +57,35 @@ typedef struct {
     uint8_t retry_max;     /* 段尾航向超差重试次数（<=3） */
     uint16_t settle_ms;    /* 平移停车后等待反馈稳定的时长 */
     uint8_t position_retry_mm; /* 直线停稳后允许一次低速补偿的最大误差，0 禁用，最大 15 mm */
-    float arc_fast_tol_mm; /* 快速弧线终点容差，0 沿用 dist_tol_mm */
+    float arc_fast_tol_mm;     /* 快速弧线终点容差，0 沿用 dist_tol_mm */
 } MotionCfg;
 
-#define MOTION_DEFAULT_CFG         \
-    {.acc               = 244,     \
-     .wheel_max_rpm     = 300,     \
-     .default_rpm       = 180,     \
-     .ramp_ms           = 0,       \
-     .accel_mm_s2       = 1000.0f, \
-     .decel_mm_s2       = 850.0f,  \
-     .accel_jerk_mm_s3  = 5000.0f, \
-     .decel_jerk_mm_s3  = 4000.0f, \
-     .yaw_d_filter_ms   = 40.0f,   \
-     .auto_precision_mm = 150,     \
-     .auto_radius_mm    = 250,     \
-     .auto_sprint_mm    = 800,     \
-     .auto_fast_mm      = 1900,    \
-     .yaw_kp            = 3.3f,    \
-     .yaw_ki            = 2.0f,    \
-     .yaw_kd            = 4.5f,    \
-     .yaw_max_rpm       = 70.0f,   \
-     .turn_max_rpm      = 60.0f,   \
-     .yaw_tol_deg       = 0.2f,    \
-     .arc_fast_tol_mm   = 8.0f,    \
-     .dist_tol_mm       = 3.0f,    \
-     .lat_kp            = 2.0f,    \
-     .lat_max_rpm       = 60.0f,   \
-     .yaw_sign          = 1,       \
-     .retry_max         = 2,       \
+#define MOTION_DEFAULT_CFG                         \
+    {.acc               = DEFAULT_WHEEL_ACCEL,     \
+     .wheel_max_rpm     = DEFAULT_WHEEL_RPM_LIMIT, \
+     .default_rpm       = 180,                     \
+     .ramp_ms           = 0,                       \
+     .accel_mm_s2       = 1000.0f,                 \
+     .decel_mm_s2       = 850.0f,                  \
+     .accel_jerk_mm_s3  = 5000.0f,                 \
+     .decel_jerk_mm_s3  = 4000.0f,                 \
+     .yaw_d_filter_ms   = 40.0f,                   \
+     .auto_precision_mm = 150,                     \
+     .auto_radius_mm    = 250,                     \
+     .auto_sprint_mm    = 800,                     \
+     .auto_fast_mm      = 1900,                    \
+     .yaw_kp            = 3.3f,                    \
+     .yaw_ki            = 2.0f,                    \
+     .yaw_kd            = 4.5f,                    \
+     .yaw_max_rpm       = 70.0f,                   \
+     .turn_max_rpm      = 60.0f,                   \
+     .yaw_tol_deg       = 0.2f,                    \
+     .arc_fast_tol_mm   = 8.0f,                    \
+     .dist_tol_mm       = 3.0f,                    \
+     .lat_kp            = 2.0f,                    \
+     .lat_max_rpm       = 60.0f,                   \
+     .yaw_sign          = 1,                       \
+     .retry_max         = 2,                       \
      .settle_ms         = 150}
 
 typedef enum { MOVE_RELATIVE, MOVE_TO_XY, MOVE_TO_YAW } MoveMode;
@@ -124,6 +121,7 @@ typedef struct {
 } MoveResult;
 
 void motion_init(const MotionCfg* cfg);
+MotionStatus motion_validate(const MoveCmd* cmd); /* 静态参数检查，不提交运动 */
 MotionStatus motion_exec(const MoveCmd* cmd); /* 非阻塞提交；结果用 motion_wait/motion_result 取 */
 MoveResult motion_wait(uint32_t timeout_ms);  /* 阻塞等结束；等待超时则急停并报 TIMEOUT */
 void motion_abort(void);

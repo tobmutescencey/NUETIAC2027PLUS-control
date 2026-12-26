@@ -15,17 +15,19 @@ nailong_control/
 ├── App/                     # 应用代码
 │   ├── app.c                # 启动自检、按键处理、路线执行与状态灯
 │   ├── app_irq.c            # TIM4 每 20 ms 调度里程计和运动控制，处理外部中断
-│   ├── route/               # 默认路线、动作定义与路线调度
-│   ├── motion/              # 自动选速、S 曲线规划与运动状态机
+│   ├── config/              # 控制周期、公共限制、轮周长、标定与电机地址
+│   ├── route/               # 默认路线、整表预检、组合动作拆分与调度
+│   ├── motion/
+│   │   ├── motion.c         # 运动状态机、停稳验收、重试与中止
+│   │   ├── planner.c        # 参数校验、路径几何、自动选速与时间预算
+│   │   ├── controller.c     # 航向控制、路径跟踪与制动修正
+│   │   └── scurve.c         # 七段 S 曲线规划与采样
 │   ├── chassis/             # 四轮混控、轮速 PI、制动限速与车轮读写接口
-│   ├── can_ZDT/             # CAN 收发、Emm V5 协议与车轮读写实现
-│   ├── odom/                # 根据编码器样本计算车体位移和轮速
-│   ├── imu/                 # IMU 初始化、航向采集与维特 SDK
-│   ├── Hardware/            # 启动按键输入
-│   ├── delay/               # 延时函数
-│   ├── LED.c                # 指示灯控制
-│   ├── Serial.c             # 树莓派串口通信
-│   └── uart_hal.c           # 串口配置与接收回调
+│   ├── odom/                # 编码器结算、轮速、航向展开与世界坐标位姿
+│   ├── bsp/                 # 按键、LED、串口、DWT 计时
+│   └── drivers/
+│       ├── zdt/             # CAN、Emm V5 协议与车轮读写实现
+│       └── wit/             # IMU 初始化、航向采集与维特 SDK
 ├── Core/                    # 芯片启动后的外设初始化与中断入口
 ├── Drivers/                 # CMSIS 和 STM32 HAL 驱动
 ├── cmake/                   # 交叉编译工具链与 CubeMX 构建配置
@@ -37,11 +39,26 @@ nailong_control/
 | 常见修改 | 文件与位置 |
 |---|---|
 | 修改默认路线 | [default_route.c](App/route/default_route.c) 中的 `demo` 数组 |
-| 调整运动参数 | [motion.h](App/motion/motion.h) 中的 `MOTION_DEFAULT_CFG` 和 [motion.c](App/motion/motion.c) 中的 `path_limits()` |
-| 标定里程计 | [odom.h](App/odom/odom.h) 中的 `ODOM_GAIN_X` 和 `ODOM_GAIN_Y` |
+| 调整运动参数 | [motion.h](App/motion/motion.h) 中的 `MOTION_DEFAULT_CFG` 和 [planner.c](App/motion/planner.c) 中的 `path_limits()` |
+| 调整控制周期 | [control_config.h](App/config/control_config.h) 中的 `TICK_MS` |
+| 标定里程计 | [chassis_config.h](App/config/chassis_config.h) 中的 `ODOM_GAIN_X` 和 `ODOM_GAIN_Y` |
 | 调整轮速 PI | [nailong_move.c](App/chassis/nailong_move.c) 中的 `WHEEL_SYNC_KP` 和 `WHEEL_SYNC_KI` |
-| 核对电机地址与安装方向 | [wheel_io.c](App/can_ZDT/wheel_io.c) 中的 `WHEEL_ADDR` 和 `WHEEL_SIGN` |
 
+
+### 预留硬件(截至2026.12.26)
+
+沿用旧版接线。[CubeMX 配置](nailong_control.ioc) 和 [定时器初始化](Core/Src/tim.c) 已配置以下 PWM 通道。上电时比较值为 0，程序不启动 TIM2、TIM3 的计数器、PWM 输出或中断。
+
+| 用途 | 资源 | 频率 |
+|---|---|---|
+| 夹爪舵机 | PA1 / TIM2_CH2 | 50 Hz |
+| 物块平台舵机 | PA2 / TIM2_CH3 | 50 Hz |
+| 云台舵机 | PA3 / TIM2_CH4 | 50 Hz |
+| 视觉补光灯 | PA6 / TIM3_CH1 | 500 Hz |
+
+CAN1 地址 5 预留给升降轴，地址 6 预留给平推轴，见 [chassis_config.h](App/config/chassis_config.h)。若轮地址与预留地址冲突，启动自检返回 `BOOT_CAN`。底盘查询、速度控制和故障停车只覆盖四个车轮。机械臂控制和停车逻辑尚未接入。
+
+TIM4 继续以 20 ms 为默认控制周期。TIM5、TIM6 保持未配置。
 
 ## 2. 编写路线
 
@@ -59,9 +76,9 @@ nailong_control/
 | `ROUTE_MOVE(300, 400)` | 同时向右 300 mm、向前 400 mm，斜线长 500 mm | 普通 |
 | `ROUTE_TURN(-90)` | 原地右转 90° | 转向 PD |
 | `ROUTE_ARC(500, 90)` | 沿半径 500 mm 的左弧平移 90°，车头方向不变 | 快速弧线 |
-| `ROUTE_ARC(250, 90)` | 沿半径 250 mm 的左弧平移 90°，车头方向不变 | 精确 |
+| `ROUTE_ARC(250, -90)` | 沿半径 250 mm 的左弧平移 -90°，车头方向不变 | 精确 |
 
-四个方向简写填正距离。`ROUTE_MOVE(x, y)` 的两个分量可以带符号。弧线从锁定航向的前方出发，`ROUTE_ARC(500, 90)` 结束时停在起点左侧 500 mm、前方 500 mm。扫角改为 `-90` 时，轨迹左右镜像。每段都要停稳并通过验收，路线才会继续。
+四个方向简写填正距离。`ROUTE_MOVE(x, y)` 的两个分量可以带符号。弧线从锁定航向的前方出发，`ROUTE_ARC(500, 90)` 结束时停在起点左侧 500 mm、前方 500 mm。每段都要停稳并通过验收，路线才会继续。
 
 ### 1.2 全局坐标导航
 
@@ -69,10 +86,10 @@ nailong_control/
 
 ```c
 static const RouteStep demo[] = {
-    ROUTE_GOTO(0, 500),            // 直线到 (0, 500)，保持锁定航向
-    ROUTE_FACE(90),                // 原地朝向初始左方
-    ROUTE_GOTO(300, 500),          // 沿世界 +X 移动，车头仍朝 90°
-    ROUTE_GOTO_POSE(0, 0, 0),      // 回到原点，停稳后转回初始朝向
+    ROUTE_GOTO(0, 800),       // 直线到 (0, 800)，保持锁定航向
+    ROUTE_FACE(90),           // 原地朝向初始左方
+    ROUTE_GOTO(500, 200),     // 沿世界 +X、−Y 斜移，车头仍朝 90°
+    ROUTE_GOTO_POSE(0, 0, 0), // 回到原点，停稳后转回初始朝向
 };
 const RouteSegment default_route = ROUTE_SEGMENT(demo);
 ```
@@ -82,7 +99,7 @@ const RouteSegment default_route = ROUTE_SEGMENT(demo);
 绝对点可与相对动作分步混用。导航依靠轮编码器和 IMU 推算位置，打滑会积累误差。
 ### 1.3 混用自动选速与手动参数
 
-同一个数组可以混用简写和指定字段的写法。以下示例演示怎样为个别路段覆盖参数。
+同一个数组可以混用简写和指定字段的写法。
 
 ```c
 static const RouteStep example[] = {
@@ -102,7 +119,7 @@ static const RouteStep example[] = {
 
 方向、斜移、弧线和绝对航点的简写会设置 `PROFILE_AUTO`。直接填写 `RouteStep` 或 `MoveCmd` 时，**省略 `profile` 会使用 `PROFILE_DEFAULT`，沿用当前 `MotionCfg`**。
 
-[选速函数](App/motion/motion.c) 在提交动作时按下表顺序选择一次，制动过程中不会切换模式。直线按位移向量的长度判断，弧线按弧长判断。
+[选速函数](App/motion/planner.c) 在提交动作时按下表顺序选择一次，制动过程中不会切换模式。直线按位移向量的长度判断，弧线按弧长判断。
 
 | 优先级 | 默认条件 | 选用模式 | 可调阈值 |
 |---|---|---|---|
@@ -128,7 +145,7 @@ static const RouteStep example[] = {
 |---|---|
 | 首次试车时关闭自动快速模式 | 在 [motion.h](App/motion/motion.h) 的 `MOTION_DEFAULT_CFG` 中把 `auto_fast_mm` 设为 0。此时长直线仍可选提速档。若也要禁用自动提速，将 `auto_sprint_mm` 设为 0。手动指定的档位仍然有效 |
 | 只调整某一步 | 在该步填写 `profile`、`rpm` 或 `ramp_ms`。非零 `rpm` 覆盖所选模式的巡航目标 |
-| 调整自动选中的各档模式 | 修改 [motion.c](App/motion/motion.c) 中 `path_limits()` 对应的预设 |
+| 调整自动选中的各档模式 | 修改 [planner.c](App/motion/planner.c) 中 `path_limits()` 对应的预设 |
 | 使用自定义加速度、制动和停稳参数 | 配置 `MotionCfg`，在该步省略 `profile` 或显式指定 `PROFILE_DEFAULT` |
 
 - 作者提示：自动选速只依据路线几何信息，无法感知载荷、地面附着力或障碍物。
@@ -147,6 +164,20 @@ cmake --build --preset Release
 
 [构建预设](CMakePresets.json) 使用 [交叉编译工具链配置](cmake/gcc-arm-none-eabi.cmake)。输出分别位于 `build/Debug/` 和 `build/Release/`，包括 `nailong_control.elf`、`.hex` 和 `.bin`。构建命令不会自动烧录。
 
+
+| CMake 选项 | 默认行为 | 可选值 |
+|---|---|---|
+| `ENABLE_WHEEL_TRACE` | `AUTO` 仅在 Debug 保留 256 条轮速记录，缓冲区占 15 KiB | `AUTO`、`ON`、`OFF` |
+| `ENABLE_VISION_PACKETS` | `OFF` 关闭 USART1 数据包收发和接收 FIFO。PA0 触发的单字节 `0x72` 发送始终保留 | `ON`、`OFF` |
+
+需要在 Release 记录轮速并启用视觉数据包时，执行以下命令。CMake 会缓存选项，恢复默认值时显式传入 `AUTO` 和 `OFF`。
+
+```sh
+cmake --preset Release -DENABLE_WHEEL_TRACE=ON -DENABLE_VISION_PACKETS=ON
+cmake --build --preset Release
+```
+
+启用视觉数据包后，应用须轮询 `Serial_GetRxFlag()` 取出数据。当前默认路线不消费这些数据。USART2 的 IMU 接收独立运行。
 
 ## 5. 运动控制
 
@@ -168,9 +199,13 @@ flowchart TD
     K --> E
 ```
 
+[路线层](App/route/route.c) 在启动前逐步拆分动作，用 `motion_validate()` 检查静态参数。任一步超出轮速上限时，整条路线拒绝启动，`last_route.step` 记录从 0 开始的失败步序号。依赖当前位姿的规划、传感器时效和总线状态在提交时检查。
+
 [主循环](App/app.c) 调用 `route_start(&route, &default_route)` 启动默认路线。返回 `MOTION_RUNNING` 后，反复调用 `route_poll(&route)` 直至成功或失败。阻塞接口 `route_step()` 和 `route_run()` 可用于单步调试。
 
-[底盘控制](App/chassis/nailong_move.c) 负责四轮混控、轮速 PI 和制动限速。[电机接口](App/can_ZDT/wheel_io.c) 负责轮号与电机地址映射、安装方向换算和 Emm V5 位置回帧解析。[里程计](App/odom/odom.c) 根据四轮位置和接收时间戳计算位移与轮速。
+[底盘控制](App/chassis/nailong_move.c) 负责四轮混控、轮速 PI 和制动限速。[电机接口](App/drivers/zdt/wheel_io.c) 负责轮号与电机地址映射、安装方向换算和 Emm V5 位置回帧解析。[里程计](App/odom/odom.c) 根据四轮位置和接收时间戳计算位移与轮速。
+
+[位姿估计](App/odom/pose.c) 展开连续航向并将车体位移转换到世界坐标。[控制器](App/motion/controller.c) 用同一份位移计算路径进度和横向误差。
 
 [运动状态机](App/motion/motion.c) 在四个阶段之间切换。
 
@@ -195,6 +230,8 @@ flowchart TD
 
 ### 4.3 控制环与时序
 
+TIM4 启动前按 `TICK_MS` 设置周期，默认 20 ms。轮速 PI、采样窗口、里程计超时、控制心跳和中断超时统计共用此值。调整周期后需复核 CAN 发送预算和按拍标定的增益。毫秒延时使用 `HAL_Delay`，DWT 统计控制中断耗时。
+
 - **航向与横移**　平移时航向 PID 使用折算到 `[-180°, 180°)` 的误差，微分项按每周期误差变化计算并低通滤波。积分贡献限制在 ±20 RPM，输出饱和时抑制同向积分。横向 P 使用 `-lat_kp × lat_mm`。制动期间，两项各自的修正上限从当前速度的 25% 平滑降至 15%。提速和快速模式前后直行时，整个制动段都会平滑横移和转向修正。每拍应用当前指令与上拍滤波值之差的 25%，滤波值与当前指令的偏差最多为 1.5 RPM，换向时先清零旧值。取整前，横移修正向零收缩 0.75 RPM（快速档 0.85 RPM），转向修正向零收缩 0.30 RPM。速度从 75 降至 40 RPM 时，提速档横移收缩量平滑增至 0.85 RPM，两档转向收缩量均增至 0.90 RPM，减少左右交替纠偏。停稳后的补偿和原地转向不受影响。
 - **四轮速度**　混控后先按比例限速。各轮 PI 独立工作，Kp 为 0.20，Ki 为 1.00，误差滤波时间常数为 40 ms。有效同向反馈在加减速时也参与修正。绝对误差小于 25 RPM 才允许积分，变速时降低积分权重。修正量上限取 30 RPM 和参考转速绝对值 15% 中的较小者。通常每周期修正变化不超过 1 RPM，停车、换向和限幅收紧时可更快回落。输出前再次限速。
 - **快速档峰值跟踪**　快速档前后直行或快速弧线达到规划峰值且里程计反馈有效时，若进度落后量折算为峰值速度下的时间超过 10 ms，每拍最多将曲线推进量减少 10 ms。控制周期和整段超时不变。
@@ -207,7 +244,7 @@ flowchart TD
 
 ## 6. 调参与标定
 
-[运动配置](App/motion/motion.h) 的默认值由 `MOTION_DEFAULT_CFG` 给出。初始化时 `motion_init()` 会复制配置。下面的路径参数适用于 `PROFILE_DEFAULT`，其余五种预设的路径参数见[自动选速](#2-自动选速)。
+[运动配置](App/motion/motion.h) 的默认值由 `MOTION_DEFAULT_CFG` 给出。初始化时 `motion_init()` 会复制配置。下面的路径参数适用于 `PROFILE_DEFAULT`，其余五种预设的路径参数见[自动选速](#3-自动选速)。
 
 | 参数 | 默认值 | 作用 |
 |---|---:|---|
@@ -240,7 +277,7 @@ flowchart TD
 | `ROUTE_FORWARD(1500)` | 1450 mm | `ODOM_GAIN_Y = 1.034333` |
 | `ROUTE_LEFT(1500)` | 1315 mm | `ODOM_GAIN_X = 1.005572` |
 
-本次用目标距离近似里程计距离，分别计算两轴增益。斜行倍率 `ODOM_DIAGONAL_X_SCALE` 为 `1.0`，斜行沿用两轴标定。旋转实测准确，继续使用原航向参数。[当前标定参数](App/odom/odom.h)
+本次用目标距离近似里程计距离，分别计算两轴增益。斜行倍率 `ODOM_DIAGONAL_X_SCALE` 为 `1.0`，斜行沿用两轴标定。旋转实测准确，继续使用原航向参数。[当前标定参数](App/config/chassis_config.h)
 
 
 ## 7. 运动接口
@@ -250,6 +287,7 @@ flowchart TD
 | 接口 | 使用说明 |
 |---|---|
 | `motion_init(&cfg)` | 初始化控制器、轮速上限和位姿。配置无效时后续提交返回 `MOTION_ERR_NOT_INIT` |
+| `motion_validate(&cmd)` | 检查单段静态参数，不启动电机 |
 | `motion_exec(&cmd)` | 非阻塞提交。先检查返回值，`MOTION_OK` 表示已接受指令，最终结果另行读取 |
 | `motion_is_busy()` / `motion_result()` | 查询执行状态和最近一次动作结果。动作进行时结果为 `MOTION_RUNNING` |
 | `motion_wait(timeout_ms)` | 阻塞并返回 `MoveResult`。传 0 表示不另外设置等待超时，动作自身仍有超时限制 |
@@ -287,9 +325,9 @@ LED3 每组闪烁次数对应 `MotionStatus` 数值。1 次参数非法，2 次�
 | `MOTION_ERR_POSITION` | 平面残差超过容差。核对标定、打滑及制动过程 |
 | `MOTION_ERR_STOP` | 停稳等待后额外 600 ms 仍未确认停轮，或上次异常停车仍在恢复 |
 | `MOTION_ERR_TIMEOUT` | 整段超时、纠偏次数耗尽，或主动调用了 `motion_abort()` |
-| `MOTION_ERR_CAN` | 查看 [CAN 故障枚举](App/can_ZDT/can_zdt.h)，检查发送队列、邮箱、提交结果、发送时限与控制心跳 |
+| `MOTION_ERR_CAN` | 查看 [CAN 故障枚举](App/drivers/zdt/can_zdt.h)，检查发送队列、邮箱、提交结果、发送时限与控制心跳 |
 
-**CAN 故障会锁定到复位。** 固件丢弃常规指令，轮流尝试向四个地址发送零速。若总线断开或处理器停止运行，软件无法保证实车停车。先确认车辆已停稳并排除故障，再复位。编码器只能反映轮子转动，不能单独确认车身是否滑移，也不能保证地面定位精度达到 3 mm。
+**CAN 故障会锁定到复位。** 固件丢弃常规指令，按 `WHEEL_ADDR_LIST` 轮流尝试向四个电机发送零速。若总线断开或处理器停止运行，软件无法保证实车停车。先确认车辆已停稳并排除故障，再复位。编码器只能反映轮子转动，不能单独确认车身是否滑移，也不能保证地面定位精度达到 3 mm。
 
 ## 9. 作者与仓库
 

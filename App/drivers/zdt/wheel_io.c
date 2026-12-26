@@ -1,9 +1,10 @@
 #include "wheel_io.h"
 #include "Emm_V5.h"
+#include "chassis_config.h"
 
 /* 查询与下发使用相同的轮序，统一换算为前进方向为正。 */
-static const uint8_t WHEEL_ADDR[4] = {2, 1, 3, 4};
-static const int8_t WHEEL_SIGN[4]  = {1, -1, 1, -1};
+const uint8_t WHEEL_ADDR[4] = WHEEL_ADDR_LIST;
+static const int8_t WHEEL_SIGN[4]  = WHEEL_SIGN_LIST;
 
 static int32_t pos[4];
 static uint32_t rx_ms[4];

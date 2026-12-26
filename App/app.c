@@ -2,7 +2,7 @@
 #include "Serial.h"
 #include "app_irq.h"
 #include "board.h"
-#include "board_hal.h"
+#include "stm32f4xx_hal.h"
 #include "can_zdt.h"
 #include "default_route.h"
 #include "delay.h"
@@ -10,7 +10,6 @@
 #include "motion.h"
 #include "odom.h"
 #include "switch_io.h"
-#include "wit_c_sdk.h"
 
 /* 用调试器查看这些状态，避免在中断中发送串口数据。 */
 typedef enum { BOOT_OK, BOOT_CAN, BOOT_IMU, BOOT_ZERO, BOOT_TIMER } BootFault;
@@ -47,19 +46,6 @@ static uint8_t start_event(uint32_t now) {
     return 0;
 }
 
-static uint8_t imu_wait_zeroed(void) {
-    const uint32_t start  = HAL_GetTick();
-    const uint32_t before = imu_angle_count;
-    while (imu_angle_count - before < 2U) {
-        if (HAL_GetTick() - start >= 300U)
-            return 0;
-        HAL_Delay(1);
-    }
-    HAL_Delay(20);
-    motion_reset_pose();
-    return 1;
-}
-
 /* LED3 每组短闪次数等于 MotionStatus。长间隔分组，按键仍逐轮询采样。 */
 static void route_led(uint32_t now, MotionStatus status) {
     static MotionStatus previous;
@@ -87,7 +73,7 @@ static void route_led(uint32_t now, MotionStatus status) {
 }
 
 void app_run(void) {
-    delay_init(168);
+    cycle_counter_init();
     LED_Init();
     Serial_Init();
     odom_init();
@@ -96,10 +82,11 @@ void app_run(void) {
     if (!imu_init())
         startup_failed(BOOT_IMU);
     MotionCfg cfg         = MOTION_DEFAULT_CFG;
-    cfg.position_retry_mm = 15;
+    cfg.position_retry_mm = MAX_POSITION_RETRY_MM;
     motion_init(&cfg);
-    if (WHT101_ANGLEZCali() != WIT_HAL_OK || !imu_wait_zeroed())
+    if (!imu_zero_yaw())
         startup_failed(BOOT_ZERO);
+    motion_reset_pose();
     if (!app_irq_init())
         startup_failed(BOOT_TIMER);
 
@@ -117,7 +104,7 @@ void app_run(void) {
                 const MotionStatus st = route_start(&route, &default_route);
                 route_led(now, st);
                 if (st != MOTION_RUNNING) {
-                    last_route = (RouteResult){.status = st};
+                    last_route = st == MOTION_ERR_BUSY ? (RouteResult){.status = st} : route.result;
                     last_move  = (MoveResult){.status = st};
                 }
             }

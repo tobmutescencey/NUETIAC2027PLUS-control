@@ -3,12 +3,6 @@
 
 #include <stdint.h>
 
-/* 1500 mm 指令实测：前进 1450 mm，左移 1315 mm。两轴独立标定。 */
-#define ODOM_GAIN_Y 1.034333f
-#define ODOM_GAIN_X 1.005572f
-/* 斜行时车体横向位移相对纯横移的试标定系数，1.0f 恢复原标定。 */
-#define ODOM_DIAGONAL_X_SCALE 1.0f
-
 /* 里程计 */
 typedef struct {
     float dx_mm;                       /* 车体系：car_move 的 vx 轴方向 */

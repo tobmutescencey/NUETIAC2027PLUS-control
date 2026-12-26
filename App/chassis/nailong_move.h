@@ -2,10 +2,8 @@
 #define __NAILONG_MOVE_H
 #include <stdint.h>
 
-/* 先用 4 个时隙查询 CPOS，再按相同顺序发送 4 帧速度指令，每个时隙 1 ms。 */
-#define WHEEL_POLL_LEAD_S 0.004f
-
-#define WHEEL_TRACE_LENGTH 256U
+#if ENABLE_WHEEL_TRACE
+# define WHEEL_TRACE_LENGTH 256U
 typedef struct {
     uint32_t ms;
     int16_t target[4], command[4];
@@ -15,6 +13,7 @@ typedef struct {
 } WheelTrace;
 extern volatile WheelTrace wheel_trace[WHEEL_TRACE_LENGTH];
 extern volatile uint32_t wheel_trace_count;
+#endif
 
 float wheel_lag_s(void);
 void set_accel(int a_in);

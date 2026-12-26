@@ -1,10 +1,15 @@
 #include "board.h"
+#include "chassis_config.h"
 
-/* CAN1 的时钟、引脚、速率(500k)、NVIC 由 CubeMX 的 MX_CAN1_Init 做（Core/Src/can.c）。
- * 这里补 Cube 生成代码没有的三件事，与旧工程 App/can_ZDT/board.c 的 can_init 等价：
- * PA11 上拉、过滤器、启动 + 开 RX0 中断。 */
+/* CAN1 的时钟、引脚、速率(500k)、NVIC 由 CubeMX 的 MX_CAN1_Init 做（Core/Src/can.c） */
 
 uint8_t can_bus_init(void) {
+    /* 地址冲突会让底盘速度帧或故障停车帧误发到机械臂。 */
+    for (unsigned i = 0; i < 4; ++i) {
+        if (WHEEL_ADDR[i] == ARM_LIFT_ADDR || WHEEL_ADDR[i] == ARM_PUSH_ADDR)
+            return 0;
+    }
+
     GPIO_InitTypeDef gpio    = {0};
     CAN_FilterTypeDef filter = {0};
 

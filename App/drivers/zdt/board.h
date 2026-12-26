@@ -1,7 +1,7 @@
 #ifndef __BOARD_H
 #define __BOARD_H
 
-#include "board_hal.h"
+#include "stm32f4xx_hal.h"
 
 extern CAN_HandleTypeDef hcan1;
 

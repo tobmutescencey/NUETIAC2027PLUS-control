@@ -1,6 +1,7 @@
 #include "can_zdt.h"
+#include "chassis_config.h"
+#include "control_config.h"
 
-/* 基于 ZHANGDATOU 的 Emm V5 bxCAN 示例，将传输层适配到 HAL。 */
 __IO CAN_t can = {0};
 
 void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan) {
@@ -11,13 +12,13 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef* hcan) {
     if (hcan != &hcan1) {
         return;
     }
-    /* 沿用原中断处理方式，每次中断只读取一帧。 */
+
     if (HAL_CAN_GetRxMessage(hcan, CAN_RX_FIFO0, &header, data) != HAL_OK) {
         return;
     }
 
     can.CAN_RxMsg.IDE = (uint8_t)header.IDE;
-    /* 与原标准外设库（SPL）实现一致，本帧未使用的标识符字段保留原值。 */
+
     if (header.IDE == CAN_ID_STD) {
         can.CAN_RxMsg.StdId = header.StdId;
     } else {
@@ -101,7 +102,7 @@ void can_SendCmd(__IO uint8_t* cmd, uint8_t len) {
 }
 
 static void pump(uint32_t now) {
-    if (watching && !fault && now - control_ms > 40U)
+    if (watching && !fault && now - control_ms > CAN_CONTROL_TIMEOUT_MS)
         trip(CAN_FAULT_CONTROL);
     if (pending) {
         if (HAL_CAN_IsTxMessagePending(&hcan1, pending)) {
@@ -128,7 +129,7 @@ static void pump(uint32_t now) {
         /* 故障锁存至复位。即使控制周期丢失，也要持续向四个地址轮流发送
          * F6 停车指令（0 RPM，立即执行，无需同步）。 */
         f = (MotorCanTxFrame){
-            .ExtId = (uint32_t)(1U + stop_index) << 8,
+            .ExtId = (uint32_t)WHEEL_ADDR[stop_index] << 8,
             .IDE   = CAN_ID_EXT,
             .RTR   = CAN_RTR_DATA,
             .DLC   = 7,
@@ -141,8 +142,7 @@ static void pump(uint32_t now) {
         --count;
     }
     CAN_TxHeaderTypeDef hdr = {.ExtId = f.ExtId, .IDE = f.IDE, .RTR = f.RTR, .DLC = f.DLC};
-    /* 所有邮箱均已空闲。复用邮箱前先清除上次发送的完成标志
-     * （向对应位写 1 清除）。 */
+    /* 所有邮箱均已空闲。复用邮箱前先清除上次发送的完成标志 */
     hcan1.Instance->TSR = CAN_TSR_RQCP0 | CAN_TSR_RQCP1 | CAN_TSR_RQCP2;
     uint32_t box;
     if (HAL_CAN_AddTxMessage(&hcan1, &hdr, f.Data, &box) != HAL_OK) {

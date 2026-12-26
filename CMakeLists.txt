@@ -38,18 +38,21 @@ target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
 # 为可执行目标添加源文件
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/app.c
-    App/Serial.c
-    App/LED.c
-    App/uart_hal.c
-    App/delay/delay.c
-    App/Hardware/switch_io.c
-    App/can_ZDT/board.c
-    App/can_ZDT/can.c
-    App/can_ZDT/Emm_V5.c
-    App/can_ZDT/wheel_io.c
+    App/bsp/Serial.c
+    App/bsp/LED.c
+    App/bsp/uart_hal.c
+    App/bsp/delay.c
+    App/bsp/switch_io.c
+    App/drivers/zdt/board.c
+    App/drivers/zdt/can.c
+    App/drivers/zdt/Emm_V5.c
+    App/drivers/zdt/wheel_io.c
     App/chassis/nailong_move.c
-    App/imu/imu.c
-    App/imu/wit_c_sdk.c
+    App/drivers/wit/imu.c
+    App/drivers/wit/wit_c_sdk.c
+    App/motion/planner.c
+    App/motion/controller.c
+    App/odom/pose.c
     App/motion/motion.c
     App/motion/scurve.c
     App/odom/odom.c
@@ -61,19 +64,27 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
 # 添加头文件搜索路径
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     App
-    App/Hardware
-    App/delay
-    App/can_ZDT
+    App/bsp
+    App/config
+    App/drivers/zdt
     App/chassis
-    App/imu
+    App/drivers/wit
     App/motion
     App/odom
     App/route
 )
 
-# 添加项目宏定义
+# 调试追踪默认仅在 Debug 构建开启，视觉数据包可独立启用。
+option(ENABLE_VISION_PACKETS "Enable USART1 vision packets" OFF)
+set(ENABLE_WHEEL_TRACE "AUTO" CACHE STRING "Wheel trace: AUTO, ON or OFF")
+set_property(CACHE ENABLE_WHEEL_TRACE PROPERTY STRINGS AUTO ON OFF)
+if(ENABLE_WHEEL_TRACE STREQUAL "AUTO")
+    set(ENABLE_WHEEL_TRACE "$<CONFIG:Debug>")
+endif()
+
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
-    # 在此添加自定义宏
+    ENABLE_WHEEL_TRACE=$<BOOL:${ENABLE_WHEEL_TRACE}>
+    ENABLE_VISION_PACKETS=$<BOOL:${ENABLE_VISION_PACKETS}>
 )
 
 list(REMOVE_ITEM CMAKE_C_IMPLICIT_LINK_LIBRARIES ob)
