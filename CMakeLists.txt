@@ -102,16 +102,18 @@ add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:${CMAKE_PROJECT_NAME}>
             ${CMAKE_BINARY_DIR}/${CMAKE_PROJECT_NAME}.bin
     COMMENT "objcopy -> .hex/.bin"
+    VERBATIM
 )
 
-find_program(OPENOCD_EXE openocd)
+find_program(OPENOCD_EXE NAMES openocd NO_CMAKE_FIND_ROOT_PATH)
 if(OPENOCD_EXE)
     set(OPENOCD_INTERFACE "interface/cmsis-dap.cfg" CACHE STRING "OpenOCD probe interface")
     get_filename_component(OPENOCD_BIN_DIR "${OPENOCD_EXE}" DIRECTORY)
     find_path(OPENOCD_SCRIPTS interface/cmsis-dap.cfg
         HINTS "${OPENOCD_BIN_DIR}/../scripts"
               "${OPENOCD_BIN_DIR}/../share/openocd/scripts"
-              ENV OPENOCD_SCRIPTS)
+              ENV OPENOCD_SCRIPTS
+        NO_CMAKE_FIND_ROOT_PATH)
     set(OPENOCD_SCRIPT_ARGS)
     if(OPENOCD_SCRIPTS)
         list(APPEND OPENOCD_SCRIPT_ARGS -s "${OPENOCD_SCRIPTS}")
@@ -125,4 +127,6 @@ if(OPENOCD_EXE)
         WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
         VERBATIM
         USES_TERMINAL)
+else()
+    message(STATUS "OpenOCD not found. Install it or set OPENOCD_EXE, then reconfigure to enable the flash target.")
 endif()

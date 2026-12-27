@@ -164,6 +164,25 @@ cmake --build --preset Release
 
 [构建预设](CMakePresets.json) 使用 [交叉编译工具链配置](cmake/gcc-arm-none-eabi.cmake)。输出分别位于 `build/Debug/` 和 `build/Release/`，包括 `nailong_control.elf`、`.hex` 和 `.bin`。构建命令不会自动烧录。
 
+### 烧录
+
+Windows（PowerShell）和 Linux 使用相同的命令。将 CMake、Ninja、Arm GNU 工具链和 OpenOCD 的可执行文件目录加入 `PATH`，然后重新打开终端。接上 CMSIS-DAP / DAPLink 调试器和目标板，在仓库根目录执行：
+
+```sh
+cmake --preset Debug
+cmake --build --preset Flash-Debug
+```
+
+烧录预设会先构建所选固件，再通过 OpenOCD 写入、校验并复位 STM32F407。烧录 Release 时，分别使用 `Release` 和 `Flash-Release`。
+
+如果 OpenOCD 没加到 `PATH`，或者提示找不到配置脚本，可以在配置时指定本机路径。下面是 Windows 示例，路径按实际安装位置填写：
+
+```powershell
+cmake --preset Debug "-DOPENOCD_EXE=C:/Tools/OpenOCD/bin/openocd.exe" "-DOPENOCD_SCRIPTS=C:/Tools/OpenOCD/share/openocd/scripts"
+cmake --build --preset Flash-Debug
+```
+
+如果构建工具提示找不到 `flash` 目标，先检查配置输出是否显示 `OpenOCD not found`，修正路径后重新执行配置。如果 OpenOCD 已启动但无法打开调试器，请确认调试器型号为 CMSIS-DAP / DAPLink、USB 已识别，并检查目标板供电及 SWD 接线。
 
 | CMake 选项 | 默认行为 | 可选值 |
 |---|---|---|

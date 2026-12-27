@@ -33,6 +33,16 @@
         {
             "name": "Release",
             "configurePreset": "Release"
+        },
+        {
+            "name": "Flash-Debug",
+            "configurePreset": "Debug",
+            "targets": ["flash"]
+        },
+        {
+            "name": "Flash-Release",
+            "configurePreset": "Release",
+            "targets": ["flash"]
         }
     ]
 }
