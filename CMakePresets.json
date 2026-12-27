@@ -23,6 +23,11 @@
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release"
             }
+        },
+        {
+            "name": "Teleop",
+            "inherits": "Debug",
+            "cacheVariables": {"ENABLE_TELEOP": "ON"}
         }
     ],
     "buildPresets": [
@@ -42,6 +47,15 @@
         {
             "name": "Flash-Release",
             "configurePreset": "Release",
+            "targets": ["flash"]
+        },
+        {
+            "name": "Teleop",
+            "configurePreset": "Teleop"
+        },
+        {
+            "name": "Flash-Teleop",
+            "configurePreset": "Teleop",
             "targets": ["flash"]
         }
     ]

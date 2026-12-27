@@ -165,6 +165,9 @@ void motion_tick(void) {
         return;
     }
     m.total_ms = m.timeout_ms - m.total_ms < TICK_MS ? m.timeout_ms : m.total_ms + TICK_MS;
+#if ENABLE_TELEOP
+    m.planned_mm_s = m.controlled_mm_s = 0;
+#endif
     switch (m.phase) {
     case PH_MOVE: {
         if (m.move_ms * 0.001f >= m.curve.duration_s) {
@@ -360,6 +363,18 @@ MotionStatus motion_exec(const MoveCmd* cmd) {
 }
 
 uint8_t motion_is_busy(void) { return s_busy; }
+
+#if ENABLE_TELEOP
+uint8_t motion_recovering(void) { return m.recovering; }
+
+// 两个速度各占 16 位，单位为 0.1 mm/s。
+uint32_t motion_speed_sample(void) {
+    if (!s_busy || m.phase != PH_MOVE)
+        return 0;
+    return ((uint32_t)roundf(m.planned_mm_s * 10) << 16) |
+           (uint32_t)roundf(m.controlled_mm_s * 10);
+}
+#endif
 
 void motion_abort(void) {
     CRIT_ENTER();

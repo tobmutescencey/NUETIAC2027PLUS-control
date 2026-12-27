@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>奶龙 · 底盘遥控</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101619;color:#eff5f5;font:16px system-ui,sans-serif}
+main{width:min(860px,94%);margin:6vh auto}
+header,label,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:24px}small{color:#94aaa9;letter-spacing:2px}
+output{color:#67e6bc;font:600 19px monospace}
+section{display:grid;grid-template-columns:1.2fr 1fr;gap:32px;background:#192225;border:1px solid #324044;border-radius:24px;padding:32px;margin:18px 0}
+#pad{width:min(100%,350px);aspect-ratio:1;position:relative;margin:auto;border:1px solid #52706c;border-radius:50%;background:linear-gradient(#3d5253,#3d5253) center/1px 100% no-repeat,linear-gradient(#3d5253,#3d5253) center/100% 1px no-repeat,repeating-radial-gradient(#111b1d 0 24%,#273838 24.5% 25%);cursor:crosshair}
+#pad,button{touch-action:none;user-select:none;-webkit-user-select:none}
+#pad span,#stick{position:absolute;translate:-50% -50%;pointer-events:none}
+#pad span{color:#aac2be;font-size:20px}
+#stick{left:50%;top:50%;width:23%;aspect-ratio:1;background:#69ebbf;border:6px solid #309977;border-radius:50%;box-shadow:0 6px 22px #0007}
+aside{display:grid;gap:14px;align-content:center}
+input{width:100%;accent-color:#69ebbf;margin:10px 0}
+button{border:1px solid #415458;border-radius:14px;background:#293639;color:white;cursor:pointer;padding:17px;font:bold 17px system-ui}
+button:active{background:#376257}
+footer button{flex:1}
+#stop{background:#ff796d;color:#30100e;border:0}
+p{color:#adc0c0;font-size:14px;line-height:1.7;margin:0}
+#state{color:#ffc77c}
+@media(max-width:650px){main{margin:12px auto}section{grid-template-columns:1fr;padding:18px;gap:18px}#pad{width:min(70vw,36vh)}h1{font-size:20px}}
+#dial{width:100%;max-width:400px;margin:auto;touch-action:none;cursor:crosshair}
+main.manual .fixed,main:not(.manual) .free{display:none}
+nav{display:flex;background:#192225;border-radius:14px;padding:5px;gap:6px}
+nav button{flex:1;background:transparent;border:none;color:#aac2be;padding:12px}
+nav button[aria-pressed=true]{background:#304640;color:#86f6cd}
+#go{background:#69ebbf;color:#0c2820;border:none}
+input[type=number]{width:120px;margin:0;background:#101619;color:white;border:1px solid #52706c;border-radius:8px;padding:8px;font:18px monospace}
+button:disabled{opacity:.45;cursor:default}
+#toggle{background:#69ebbf;color:#102822;padding:10px 16px;font-size:15px}
+#toggle[aria-pressed=true]{background:#293639;color:#eff5f5}
+#linkError{color:#ffc77c;overflow-wrap:anywhere}
+#linkError:not(:empty){margin-bottom:14px}
+@media(max-width:480px){header h1{font-size:17px}#state{font-size:13px}#toggle{padding:9px}}
+</style>
+<main>
+<small>NAILONG / STM32F407</small>
+<header><h1>底盘遥控</h1><footer><strong id="state" role="status">未连接</strong><button id="toggle">连接车辆</button></footer></header>
+<p id="linkError" role="alert"></p>
+<nav><button id="distance" aria-pressed="true">定距移动</button><button id="manual" aria-pressed="false">手动摇杆</button></nav>
+<section>
+<div class="fixed" style="text-align:center">
+<canvas id="dial" width="800" height="800" aria-label="定距方向盘"></canvas>
+<p>车头朝上 · 顺时针选角度，拖动绿点预览</p>
+</div>
+<div class="free" id="pad" aria-label="平移摇杆">
+<span style="left:50%;top:10%">↑</span><span style="left:50%;top:90%">↓</span>
+<span style="left:10%;top:50%">←</span><span style="left:90%;top:50%">→</span>
+<div id="stick"></div>
+</div>
+<aside>
+<label class="free" for="speed">平移上限 <output id="limit">20 RPM</output></label>
+<input class="free" type="range" min="5" max="300" step="5" value="20" id="speed">
+<label class="free">指令 X / Y / W <output id="values">0 / 0 / 0</output></label>
+<footer class="free"><button id="left">↶ 左转</button><button id="right">右转 ↷</button></footer>
+<label class="fixed">路线自动选速 <output id="profile">PROFILE_AUTO</output></label>
+<label class="fixed">方向角 · ° <input id="angle" type="number" min="0" max="360" step="0.1" value="45" required></label>
+<label class="fixed">距离 · mm <input id="mm" type="number" min="10" max="3000" value="100" required></label>
+<label class="fixed">目标 X / Y <output id="offset"></output></label>
+<button class="fixed" id="go" disabled>执行定距移动</button>
+<p class="fixed" id="progress" role="status">按路线参数执行，轮速上限 300 RPM。距离 10–3000 mm。</p>
+<button id="stop">停止 · 空格</button>
+<p class="free">摇杆和转向松手停车。定距自动停车，可按空格中止。上方为车头方向，转向上限 60 RPM。</p>
+</aside>
+</section>
+<div class="fixed" id="chart" hidden>
+<header><strong id="run"></strong><output id="peak"></output></header>
+<p><span style="color:#69ebbf">━ S 曲线规划</span>　<span style="color:#ffbf74">┅ 反馈修正后</span>　路径速度 · mm/s</p>
+<canvas id="plot" width="1500" height="340" style="width:100%" aria-label="路径速度随时间变化"></canvas>
+</div>
+</main>
+<script>
+const byId = id => document.getElementById(id)
+const pad = byId('pad'), stick = byId('stick'), speed = byId('speed')
+const preview = location.protocol === 'file:'
+let pointer = null, command = [0,0,0], ready = false, busy = false, pendingStop = false
+speed.oninput = () => byId('limit').textContent = speed.value + ' RPM'
+
+function update(x,y,w) {
+  const rpm = Number(speed.value)
+  command = [Math.round(x*rpm), Math.round(y*rpm), w*Math.min(rpm,60)]
+  byId('values').textContent = command.join(' / ')
+  stick.style.left = (50 + x*38) + '%'
+  stick.style.top = (50 - y*38) + '%'
+}
+const dial = byId('dial'), angle = byId('angle'), mm = byId('mm')
+const go = byId('go'), progress = byId('progress')
+const errors = ['已完成','参数错误','控制器忙','IMU 异常','里程计异常','运动超时','未初始化','CAN 故障','位置超差','未停稳']
+let step = null, idleFrames = 0, dragging = null
+function controls() {
+  go.disabled = !!step || dragging !== null || !ready || idleFrames < 2
+  speed.disabled = mm.disabled = angle.disabled = !!step
+  byId('manual').disabled = !!step
+  byId('left').disabled = byId('right').disabled = !ready
+  pad.style.opacity = ready ? 1 : .45
+  byId('stop').disabled = !ready
+}
+function draw() {
+  byId('profile').textContent = 'PROFILE_AUTO'
+  const ctx = dial.getContext('2d')
+  ctx.setTransform(2,0,0,2,400,400)
+  ctx.clearRect(-200,-200,400,400)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.font = 'bold 15px system-ui'
+  function line(x,y,u,v,color,width=1) {
+    ctx.beginPath()
+    ctx.moveTo(x,y)
+    ctx.lineTo(u,v)
+    ctx.strokeStyle = color
+    ctx.lineWidth = width
+    ctx.stroke()
+  }
+  function circle(x,y,r,color) {
+    ctx.beginPath()
+    ctx.arc(x,y,r,0,2*Math.PI)
+    ctx.fillStyle = color
+    ctx.fill()
+  }
+  circle(0,0,162,'#0f191c')
+  for (const r of [48,96,144,162]) {
+    ctx.beginPath()
+    ctx.arc(0,0,r,0,2*Math.PI)
+    ctx.strokeStyle = '#34474a'
+    ctx.stroke()
+  }
+  for (let i=0;i<360;i+=5) {
+    const a = i*Math.PI/180, x = Math.sin(a), y = -Math.cos(a)
+    const r = i%15 ? 155 : 147
+    line(x*r,y*r,x*162,y*162,i%15 ? '#53686b' : '#aac2be',1.5)
+    if (i%45 === 0) {
+      ctx.fillStyle = i%90 ? '#8da6a9' : '#eff5f5'
+      ctx.fillText(i+'°',x*182,y*182)
+    }
+  }
+  line(-144,0,144,0,'#405557')
+  line(0,-144,0,144,'#405557')
+  if (!angle.validity.valid || !mm.validity.valid) {
+    byId('offset').textContent = '—'
+    return
+  }
+  const a = angle.valueAsNumber*Math.PI/180
+  const x = Math.sin(a), y = Math.cos(a)
+  const format = n => Number((n*mm.valueAsNumber).toFixed(1))
+  byId('offset').textContent = format(x)+' / '+format(y)+' mm'
+  ctx.setLineDash([4,4])
+  line(0,-132*y,132*x,-132*y,'#e7ba72')
+  line(132*x,0,132*x,-132*y,'#e7ba72')
+  ctx.setLineDash([])
+  ctx.rotate(a)
+  line(0,0,0,-132,'#69ebbf',4)
+  circle(0,-132,15,'#69ebbf35')
+  circle(0,-132,8,'#69ebbf')
+  circle(0,0,7,'#eff5f5')
+}
+function choose(e) {
+  const box = dial.getBoundingClientRect()
+  const x = e.clientX-box.left-box.width/2, y = box.top+box.height/2-e.clientY
+  if (Math.hypot(x,y)<8) return
+  angle.value = ((Math.round(Math.atan2(x,y)*1800/Math.PI)+3600)%3600)/10
+  draw()
+}
+dial.onpointerdown = e => {
+  if (step || dragging !== null || e.button !== 0) return
+  dial.setPointerCapture(e.pointerId)
+  dragging = e.pointerId
+  controls()
+  choose(e)
+}
+dial.onpointermove = e => { if (dragging === e.pointerId) choose(e) }
+dial.onlostpointercapture = () => { dragging = null; controls() }
+angle.oninput = mm.oninput = draw
+draw()
+function mode(manual) {
+  if (step || pointer !== null || dragging !== null) return
+  document.querySelector('main').classList.toggle('manual',manual)
+  byId('manual').setAttribute('aria-pressed',manual)
+  byId('distance').setAttribute('aria-pressed',!manual)
+}
+byId('manual').onclick = () => mode(true)
+byId('distance').onclick = () => mode(false)
+const profiles = ['默认','精密','普通','快速','自动','提速','快速弧线']
+const trace = []
+function plotTrace(profile, count, samples) {
+  const start = count - samples.length
+  for (let i = Math.max(start,trace.length); i < count; i++) {
+    const word = samples[i-start]
+    trace[i] = [ (word >>> 16)/10, (word & 65535)/10 ]
+  }
+  const ctx = byId('plot').getContext('2d')
+  ctx.clearRect(0,0,1500,340)
+  ctx.font = '24px system-ui'
+  ctx.fillStyle = '#adc0c0'
+  let peak = 0
+  for (const point of trace) if (point) peak = Math.max(peak,...point)
+  const top = Math.max(100, Math.ceil(peak/100)*100)
+  const duration = Math.max(1,Math.ceil(count*.02))
+  for (let i=0;i<=4;i++) {
+    const y = 30+i*64
+    ctx.fillText(top*(4-i)/4,4,y+7)
+    ctx.fillRect(88,y,1380,1)
+    ctx.fillText(duration*i/4+'s',70+339*i,325)
+  }
+  for (const series of [0,1]) {
+    ctx.beginPath()
+    ctx.strokeStyle = series ? '#ffbf74' : '#69ebbf'
+    ctx.lineWidth = series ? 4 : 8
+    ctx.setLineDash(series ? [12,6] : [])
+    trace.forEach((point,i) => {
+      const x = 88 + 1380*(i+.5)*.02/duration
+      const y = 286 - 256*point[series]/top
+      if (!trace[i-1]) ctx.moveTo(x,y)
+      else ctx.lineTo(x,y)
+    })
+    ctx.stroke()
+  }
+  byId('profile').textContent = profiles[profile]+'档'
+  byId('run').textContent = step.label+' · '+profiles[profile]+'档'
+  byId('peak').textContent = '峰值 '+peak.toFixed(1)+' mm/s'
+  byId('chart').hidden = false
+}
+go.onclick = () => {
+  if (!angle.reportValidity() || !mm.reportValidity() || go.disabled) return
+  const bearing = Math.round(angle.valueAsNumber*10)%3600
+  const label = bearing/10+'° · '+mm.valueAsNumber+' mm'
+  if (preview) {
+    progress.textContent = '预览 · '+label
+    return
+  }
+  trace.length = 0
+  byId('chart').hidden = true
+  byId('run').textContent = label
+  byId('profile').textContent = '等待选档'
+  step = {args:['auto',bearing,mm.valueAsNumber,0],label,start:performance.now()}
+  progress.textContent = label+' · 等待响应'
+  idleFrames = 0
+  controls()
+  send()
+}
+const toggle = byId('toggle')
+let session = ''
+function linkState(message, connected = false) {
+  byId('state').textContent = message
+  byId('state').style.color = connected ? '#69ebbf' : '#ffc77c'
+  toggle.textContent = connected ? '断开连接' : '连接车辆'
+  toggle.setAttribute('aria-pressed', String(connected))
+  controls()
+}
+async function disconnect(message = '未连接') {
+  const token = session
+  if (!token) return
+  session = ''
+  ready = false
+  toggle.disabled = true
+  stop()
+  linkState('断开中')
+  try {
+    const response = await fetch('/disconnect', {method:'POST',headers:{'X-Session':token},
+      keepalive:true, signal:AbortSignal.timeout(2500)})
+    if (!response.ok) throw Error()
+  } catch {
+    message = '断开未确认'
+  }
+  linkState(message)
+  toggle.disabled = false
+}
+toggle.onclick = async () => {
+  if (session) return disconnect()
+  toggle.disabled = true
+  byId('linkError').textContent = ''
+  linkState('连接中')
+  try {
+    const response = await fetch('/connect',{method:'POST',signal:AbortSignal.timeout(12000)})
+    const text = await response.text()
+    if (!response.ok) throw Error(text)
+    session = text
+    linkState('已连接',true)
+    send()
+  } catch (error) {
+    linkState('连接失败')
+    byId('linkError').textContent = error.message
+  } finally {
+    toggle.disabled = false
+  }
+}
+function stop() {
+  if (step) {
+    progress.textContent = '已请求中止'
+    if (!trace.length) byId('profile').textContent = 'PROFILE_AUTO'
+  }
+  step = null
+  idleFrames = 0
+  pointer = null
+  update(0,0,0)
+  if (!preview && !session) return
+  if (busy) pendingStop = true
+  else send()
+}
+async function send() {
+  if (preview) {
+    ready = true
+    idleFrames = 2
+    controls()
+    byId('state').textContent = '离线预览'
+    return
+  }
+  if (busy || !session) return
+  const token = session
+  busy = true
+  const active = step
+  const args = active ? active.args : ['drive',...command]
+  try {
+    const result = await fetch('/drive', {method:'POST', headers:{'X-Session':token}, body:JSON.stringify([Date.now(),...args]),
+      signal:AbortSignal.timeout(150)})
+    if (session !== token) return
+    ready = result.ok && result.headers.has('X-Motion')
+    const state = Number(result.headers.get('X-Motion'))
+    if (ready && active && active === step) {
+      if (state !== 15) {
+        const [profile,count,samples] = JSON.parse(result.headers.get('X-Trace'))
+        if (count) plotTrace(profile,count,samples)
+      }
+      if (state === 10) progress.textContent = active.label + ' · 移动中'
+      else if (state !== 15 || performance.now() - active.start > 600) {
+        progress.textContent = active.label + ' · ' + (errors[state] || '未接收，请停稳后重试')
+        step = null
+        pendingStop = true
+      }
+    }
+    if (ready && !active && !step && state === 15 && pointer === null && args.slice(1).every(v => v === 0))
+      idleFrames++
+    else idleFrames = 0
+  } catch {
+    if (session === token) ready = false
+  } finally {
+    busy = false
+  }
+  if (session !== token) return
+  if (!ready) {
+    pendingStop = false
+    await disconnect('连接中断')
+    byId('linkError').textContent = '请检查服务、调试器及轮速反馈，然后重新连接。'
+    return
+  }
+  controls()
+  if (pendingStop) {
+    pendingStop = false
+    send()
+  }
+}
+function hold(element, move) {
+  element.oncontextmenu = e => e.preventDefault()
+  element.onpointerdown = e => {
+    if (step || !ready || pointer !== null || e.button !== 0) return
+    element.setPointerCapture(e.pointerId)
+    pointer = e.pointerId
+    move(e)
+    send()
+  }
+  element.onpointermove = e => {
+    if (e.pointerId === pointer) move(e)
+  }
+  element.onpointerup = element.onpointercancel = element.onlostpointercapture = e => {
+    if (e.pointerId === pointer) stop()
+  }
+}
+hold(pad, e => {
+  const box = pad.getBoundingClientRect()
+  const x = e.clientX - box.left - box.width/2
+  const y = box.top + box.height/2 - e.clientY
+  const scale = Math.max(box.width*.38, Math.hypot(x,y))
+  update(x/scale,y/scale,0)
+})
+hold(byId('left'), () => update(0,0,1))
+hold(byId('right'), () => update(0,0,-1))
+byId('stop').onpointerdown = stop
+window.onblur = stop
+window.onpagehide = () => disconnect()
+document.onvisibilitychange = stop
+window.onkeydown = e => { if (e.code === 'Space') { e.preventDefault(); stop() } }
+if (preview) {
+  toggle.hidden = true
+  send()
+} else {
+  linkState('未连接')
+  setInterval(() => { if (session && !document.hidden) send() },60)
+}
+</script>
+</html>

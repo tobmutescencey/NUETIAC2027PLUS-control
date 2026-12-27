@@ -126,6 +126,10 @@ MotionStatus motion_exec(const MoveCmd* cmd); /* 非阻塞提交；结果用 mot
 MoveResult motion_wait(uint32_t timeout_ms);  /* 阻塞等结束；等待超时则急停并报 TIMEOUT */
 void motion_abort(void);
 uint8_t motion_is_busy(void);
+#if ENABLE_TELEOP
+uint8_t motion_recovering(void);
+uint32_t motion_speed_sample(void);
+#endif
 void motion_reset_pose(void);                 /* 位姿与目标航向清零，下一帧建立基准 */
 void motion_tick(void);                       /* 只在 TIM4 20ms 中断里调 */
 Pose motion_pose(void);

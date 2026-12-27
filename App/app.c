@@ -25,6 +25,7 @@ static void startup_failed(BootFault reason) {
     }
 }
 
+#if !ENABLE_TELEOP
 /* 按下和松开都要稳定 20 ms。每次运行后必须先松开按键才能再次启动，
  * 启动失败或上电时按键已按下也一样。 */
 static uint8_t start_event(uint32_t now) {
@@ -72,6 +73,8 @@ static void route_led(uint32_t now, MotionStatus status) {
         edges = 0;
 }
 
+#endif
+
 void app_run(void) {
     cycle_counter_init();
     LED_Init();
@@ -90,6 +93,13 @@ void app_run(void) {
     if (!app_irq_init())
         startup_failed(BOOT_TIMER);
 
+#if ENABLE_TELEOP
+    for (;;) {
+        teleop_poll();
+        /* SWD 需要在两次控制中断之间也能读写 SRAM。 */
+        HAL_Delay(1);
+    }
+#else
     RouteRunner route = {0};
     for (;;) {
         const uint32_t now = HAL_GetTick();
@@ -111,4 +121,5 @@ void app_run(void) {
         }
         HAL_Delay(1);
     }
+#endif
 }

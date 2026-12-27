@@ -119,6 +119,10 @@ void controller_move(MotionState* m) {
                            * sample.velocity;
     const float trim  = fmaxf(-trim_limit, fminf(trim_limit, m->path_trim));
     const float speed = fminf(m->curve.peak, sample.velocity + trim);
+#if ENABLE_TELEOP
+    m->planned_mm_s = sample.velocity;
+    m->controlled_mm_s = speed;
+#endif
     m->v_now_rpm      = speed / m->mm_s_per_rpm;
     if (m->arc_k != 0.0f) {
         const float lead    = sample.position - observed.position;

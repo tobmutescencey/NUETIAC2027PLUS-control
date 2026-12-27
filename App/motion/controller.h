@@ -27,6 +27,9 @@ typedef struct {
     float x_scale;        /* 本段车体 X 轴标定倍率，规划、混控与里程计保持一致 */
     float brake_cross, brake_w, brake_band;
     uint32_t settle_ms;
+#if ENABLE_TELEOP
+    float planned_mm_s, controlled_mm_s;
+#endif
     float v_now_rpm;      /* 当前速度（加减速斜率限幅后） */
     uint32_t move_ms;     /* 平移段已跑时间（ms） */
     uint32_t total_ms;    /* 整段（含 settle / 重试）已跑 */

@@ -75,6 +75,7 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
 )
 
 # 调试追踪默认仅在 Debug 构建开启，视觉数据包可独立启用。
+option(ENABLE_TELEOP "Use SWD manual control instead of routes" OFF)
 option(ENABLE_VISION_PACKETS "Enable USART1 vision packets" OFF)
 set(ENABLE_WHEEL_TRACE "AUTO" CACHE STRING "Wheel trace: AUTO, ON or OFF")
 set_property(CACHE ENABLE_WHEEL_TRACE PROPERTY STRINGS AUTO ON OFF)
@@ -83,6 +84,7 @@ if(ENABLE_WHEEL_TRACE STREQUAL "AUTO")
 endif()
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
+    ENABLE_TELEOP=$<BOOL:${ENABLE_TELEOP}>
     ENABLE_WHEEL_TRACE=$<BOOL:${ENABLE_WHEEL_TRACE}>
     ENABLE_VISION_PACKETS=$<BOOL:${ENABLE_VISION_PACKETS}>
 )
