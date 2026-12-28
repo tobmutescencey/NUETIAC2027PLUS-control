@@ -59,6 +59,7 @@ target_sources(${CMAKE_PROJECT_NAME} PRIVATE
     App/route/route.c
     App/route/default_route.c
     App/app_irq.c
+    App/teleop.c
 )
 
 # 添加头文件搜索路径

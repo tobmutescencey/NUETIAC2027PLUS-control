@@ -6,11 +6,27 @@
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#101619;color:#eff5f5;font:16px system-ui,sans-serif}
-main{width:min(860px,94%);margin:6vh auto}
+main{width:min(1280px,95%);margin:24px auto}
 header,label,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
 h1{font-size:24px}small{color:#94aaa9;letter-spacing:2px}
 output{color:#67e6bc;font:600 19px monospace}
-section{display:grid;grid-template-columns:1.2fr 1fr;gap:32px;background:#192225;border:1px solid #324044;border-radius:24px;padding:32px;margin:18px 0}
+.dashboard{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:20px;align-items:start}
+section,#atlas{background:#192225;border:1px solid #324044;border-radius:20px;padding:20px}
+section{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,1fr);gap:20px;align-items:center;margin:14px 0}
+.world section{grid-template-columns:1fr}
+.world aside{width:min(100%,420px);margin:auto}
+#atlas{position:sticky;top:12px;z-index:1}
+#atlas header{flex-wrap:wrap;gap:6px;margin-bottom:12px}
+#atlas .tools{margin:12px 0 0}
+#mapInfo{display:grid;gap:6px;padding-top:12px}
+#mapInfo p{font-size:13px}
+#homeBar{margin:14px 0}
+#route,#arcPreview{display:block;border-radius:14px;background:#101a1d;width:100%;margin:auto}
+#route{max-width:max(180px,calc(100vh - 220px));touch-action:manipulation}
+.world:not(.moving) #route{cursor:crosshair}
+#arcPreview{margin-bottom:10px}
+#chart header{flex-wrap:wrap}
+#chart output{font-size:16px}
 #pad{width:min(100%,350px);aspect-ratio:1;position:relative;margin:auto;border:1px solid #52706c;border-radius:50%;background:linear-gradient(#3d5253,#3d5253) center/1px 100% no-repeat,linear-gradient(#3d5253,#3d5253) center/100% 1px no-repeat,repeating-radial-gradient(#111b1d 0 24%,#273838 24.5% 25%);cursor:crosshair}
 #pad,button{touch-action:none;user-select:none;-webkit-user-select:none}
 #pad span,#stick{position:absolute;translate:-50% -50%;pointer-events:none}
@@ -24,11 +40,22 @@ footer button{flex:1}
 #stop{background:#ff796d;color:#30100e;border:0}
 p{color:#adc0c0;font-size:14px;line-height:1.7;margin:0}
 #state{color:#ffc77c}
-@media(max-width:650px){main{margin:12px auto}section{grid-template-columns:1fr;padding:18px;gap:18px}#pad{width:min(70vw,36vh)}h1{font-size:20px}}
 #dial{width:100%;max-width:400px;margin:auto;touch-action:none;cursor:crosshair}
-main.manual .fixed,main:not(.manual) .free{display:none}
+main.manual .fixed,main:not(.manual) .free,main:not(.distance) .straight,
+main:not(.turn) .rotate,main.turn .relative,main.turn .translation,
+main:not(.distance):not(.turn) .compass,main:not(.arc) .bend,main:not(.world) .map,main.world .relative{display:none}
+.turn #dial{cursor:default;touch-action:auto}
+#pose{font:600 15px monospace}
+#returnHome{padding:9px 14px;color:#ffcf91;border-color:#936c3f;white-space:nowrap}
+#homeDistance{font-size:15px}
+.tools{gap:6px;margin:10px 0}
+.tools button{font-size:14px;padding:8px;border-radius:9px}
+.tools button[aria-pressed=true]{background:#30544b;color:#86f6cd;border-color:#69ebbf}
+#scale{font-size:13px;white-space:nowrap}
+@media(max-width:540px){nav button[id]{padding:10px 0;font-size:clamp(12px,3.6vw,14px)}nav{gap:2px}output{font-size:16px}}
+
 nav{display:flex;background:#192225;border-radius:14px;padding:5px;gap:6px}
-nav button{flex:1;background:transparent;border:none;color:#aac2be;padding:12px}
+nav button{flex:1;background:transparent;border:none;color:#aac2be;padding:12px 0;font-size:clamp(14px,1.5vw,17px)}
 nav button[aria-pressed=true]{background:#304640;color:#86f6cd}
 #go{background:#69ebbf;color:#0c2820;border:none}
 input[type=number]{width:120px;margin:0;background:#101619;color:white;border:1px solid #52706c;border-radius:8px;padding:8px;font:18px monospace}
@@ -37,17 +64,73 @@ button:disabled{opacity:.45;cursor:default}
 #toggle[aria-pressed=true]{background:#293639;color:#eff5f5}
 #linkError{color:#ffc77c;overflow-wrap:anywhere}
 #linkError:not(:empty){margin-bottom:14px}
+@media(max-width:1060px){
+  section{grid-template-columns:1fr;padding:16px;gap:14px}
+  #dial,#arcPreview,#pad{max-width:min(280px,34vh)}
+  .dashboard{gap:12px}
+  #atlas{padding:14px}
+  #atlas .tools button{padding:8px 4px;white-space:nowrap}
+}
+@media(max-width:760px) and (orientation:portrait){
+  main{margin:10px auto}
+  h1{font-size:20px}
+  .dashboard{grid-template-columns:100%;gap:10px}
+  #atlas{top:0;display:grid;grid-template-columns:min(51%,30vh) 1fr;gap:10px;padding:9px;align-items:center;box-shadow:0 6px 10px #101619aa}
+  #atlas header{margin:0}
+  #atlas .tools{margin:4px 0 0;gap:4px}
+  #atlas .tools button{font-size:13px;padding:7px 2px}
+  #atlas #clear{flex:1.8}
+  #mapInfo{gap:4px;padding:0;min-width:0}
+  #mapInfo p,#pose{font-size:12px}
+  #legend{display:none}
+  #homeBar{margin:0 0 10px}
+  section{margin:10px 0}
+  input,button{scroll-margin-top:34vh}
+}
+@media(max-width:760px) and (orientation:landscape){
+  #atlas{padding:8px;top:2px}
+  #legend,#mapInfo p{display:none}
+  #atlas header{margin-bottom:4px}
+  #atlas .tools{margin-top:4px}
+  #route{max-width:calc(100vh - 125px)}
+  nav button[id]{font-size:12px}
+}
 @media(max-width:480px){header h1{font-size:17px}#state{font-size:13px}#toggle{padding:9px}}
+@media(max-width:1060px), (max-height:650px){
+  main.moving .dashboard>div:last-child{padding-bottom:84px}
+  .moving #stop{position:fixed;left:4%;right:4%;bottom:12px;z-index:2;box-shadow:0 0 20px #101619}
+}
 </style>
-<main>
+<main class="distance">
 <small>NAILONG / STM32F407</small>
 <header><h1>底盘遥控</h1><footer><strong id="state" role="status">未连接</strong><button id="toggle">连接车辆</button></footer></header>
 <p id="linkError" role="alert"></p>
-<nav><button id="distance" aria-pressed="true">定距移动</button><button id="manual" aria-pressed="false">手动摇杆</button></nav>
+<div class="dashboard">
+<div id="atlas">
+<canvas id="route" width="800" height="800" aria-label="世界地图与实时行驶轨迹"></canvas>
+<div id="mapInfo">
+<header><strong>世界地图</strong><output id="scale"></output></header>
+<p>世界 X / Y · mm　航向 · °</p>
+<output id="pose" aria-live="off">— / —　—°</output>
+<p id="legend">青色为车辆与轨迹 · 右为 +X，前为 +Y</p>
+<footer class="tools"><button id="out" aria-label="缩小地图">−</button><button id="in" aria-label="放大地图">＋</button><button id="clear">清轨迹</button></footer>
+</div>
+</div>
+<div>
+<header id="homeBar">
+<p>距原点 <output id="homeDistance" aria-live="off">—</output><br>直线返回 · 保持车头朝向 · 无避障</p>
+<button id="returnHome" disabled>返回原点</button>
+</header>
+<nav><button id="distance" aria-pressed="true">定距移动</button><button id="arc" aria-pressed="false">圆弧路线</button><button id="turn" aria-pressed="false">原地转向</button><button id="world" aria-pressed="false">航点导航</button><button id="manual" aria-pressed="false">手动摇杆</button></nav>
 <section>
-<div class="fixed" style="text-align:center">
-<canvas id="dial" width="800" height="800" aria-label="定距方向盘"></canvas>
-<p>车头朝上 · 顺时针选角度，拖动绿点预览</p>
+<div class="compass" style="text-align:center">
+<canvas id="dial" width="800" height="800" aria-label="方向与航向预览"></canvas>
+<p class="rotate">上方为初始车头方向 · 绿色指针为当前航向，橙色为预计目标。</p>
+<p class="straight">车头朝上 · 顺时针选角度，拖动绿点预览</p>
+</div>
+<div class="bend">
+<canvas id="arcPreview" width="800" height="800" aria-label="圆弧路径预览"></canvas>
+<p>从白点沿车头方向出发，绿线为圆弧，橙圈为终点。全程保持车头朝向。</p>
 </div>
 <div class="free" id="pad" aria-label="平移摇杆">
 <span style="left:50%;top:10%">↑</span><span style="left:50%;top:90%">↓</span>
@@ -59,20 +142,35 @@ button:disabled{opacity:.45;cursor:default}
 <input class="free" type="range" min="5" max="300" step="5" value="20" id="speed">
 <label class="free">指令 X / Y / W <output id="values">0 / 0 / 0</output></label>
 <footer class="free"><button id="left">↶ 左转</button><button id="right">右转 ↷</button></footer>
-<label class="fixed">路线自动选速 <output id="profile">PROFILE_AUTO</output></label>
-<label class="fixed">方向角 · ° <input id="angle" type="number" min="0" max="360" step="0.1" value="45" required></label>
-<label class="fixed">距离 · mm <input id="mm" type="number" min="10" max="3000" value="100" required></label>
-<label class="fixed">目标 X / Y <output id="offset"></output></label>
+<footer class="rotate tools"><button id="turnLeft" aria-pressed="true">↶ 左转</button><button id="turnRight" aria-pressed="false">右转 ↷</button></footer>
+<label class="rotate">相对转角 · ° <input id="degrees" type="number" min="1" max="360" step="0.1" value="90" required></label>
+<footer class="rotate tools" id="presets"><button>45°</button><button>90°</button><button>180°</button><button>360°</button></footer>
+<label class="rotate"><span id="yawLabel">预计目标航向</span><output id="targetYaw">—</output></label>
+<label class="fixed translation">路线自动选速 <output id="profile">PROFILE_AUTO</output></label>
+<label class="straight">方向角 · ° <input id="angle" type="number" min="0" max="360" step="0.1" value="45" required></label>
+<label class="straight">距离 · mm <input id="mm" type="number" min="10" max="3000" value="100" required></label>
+<footer class="bend tools"><button id="ccw" aria-pressed="true">↶ 左弧</button><button id="cw" aria-pressed="false">右弧 ↷</button></footer>
+<label class="bend">半径 · mm <input id="radius" type="number" min="50" max="1000" value="300" required></label>
+<label class="bend">扫角 · ° <input id="sweep" type="number" min="1" max="360" step="0.1" value="90" required></label>
+<label class="bend">弧长 <output id="length"></output></label>
+<p class="map">点击世界地图或输入坐标选取目标，橙色虚线为导航路径。</p>
+<label class="map">目标 X · mm <input id="tx" type="number" min="-4000" max="4000" value="500" required></label>
+<label class="map">目标 Y · mm <input id="ty" type="number" min="-4000" max="4000" value="500" required></label>
+<footer class="map tools"><button id="home">选取原点</button><button id="here">选取当前位置</button></footer>
+<label class="map">距目标 <output id="range"></output></label>
+<label class="fixed relative">相对 X / Y <output id="offset"></output></label>
 <button class="fixed" id="go" disabled>执行定距移动</button>
 <p class="fixed" id="progress" role="status">按路线参数执行，轮速上限 300 RPM。距离 10–3000 mm。</p>
 <button id="stop">停止 · 空格</button>
 <p class="free">摇杆和转向松手停车。定距自动停车，可按空格中止。上方为车头方向，转向上限 60 RPM。</p>
 </aside>
 </section>
-<div class="fixed" id="chart" hidden>
+<div class="fixed translation" id="chart" hidden>
 <header><strong id="run"></strong><output id="peak"></output></header>
 <p><span style="color:#69ebbf">━ S 曲线规划</span>　<span style="color:#ffbf74">┅ 反馈修正后</span>　路径速度 · mm/s</p>
 <canvas id="plot" width="1500" height="340" style="width:100%" aria-label="路径速度随时间变化"></canvas>
+</div>
+</div>
 </div>
 </main>
 <script>
@@ -90,19 +188,37 @@ function update(x,y,w) {
   stick.style.top = (50 - y*38) + '%'
 }
 const dial = byId('dial'), angle = byId('angle'), mm = byId('mm')
+const returnHome = byId('returnHome')
 const go = byId('go'), progress = byId('progress')
 const errors = ['已完成','参数错误','控制器忙','IMU 异常','里程计异常','运动超时','未初始化','CAN 故障','位置超差','未停稳']
+const route = byId('route'), radius = byId('radius'), sweep = byId('sweep')
+const tx = byId('tx'), ty = byId('ty')
+const degrees = byId('degrees')
+let turnSign = 1
+const tabs = document.querySelectorAll('nav button')
+const hints = {
+  distance:'距离 10–3000 mm，方向角 0–360°。',
+  turn:'相对当前车头旋转 1–360°，步进 0.1°。IMU 闭环控制，轮速上限 60 RPM。',
+  arc:'半径 50–1000 mm，扫角 1–360°。请确认整段弧线有足够空间。',
+  world:'坐标范围 ±4000 mm，单段最长 3000 mm。按直线前往，保持车头朝向，无避障。'
+}
+const trail = []
+let mode = 'distance', turn = 1, pose = null
 let step = null, idleFrames = 0, dragging = null
 function controls() {
-  go.disabled = !!step || dragging !== null || !ready || idleFrames < 2
-  speed.disabled = mm.disabled = angle.disabled = !!step
-  byId('manual').disabled = !!step
+  document.querySelector('main').classList.toggle('moving',!!step || pointer !== null)
+  go.disabled = !!step || pointer !== null || dragging !== null || !ready || idleFrames < 2
+  returnHome.disabled = go.disabled || !pose
+  for (const el of document.querySelectorAll('input, nav button, .bend button, .rotate button, #home, #here'))
+    el.disabled = !!step
+  byId('here').disabled = !!step || !pose || Math.max(Math.abs(pose[0]),Math.abs(pose[1])) > 4000
   byId('left').disabled = byId('right').disabled = !ready
   pad.style.opacity = ready ? 1 : .45
   byId('stop').disabled = !ready
 }
 function draw() {
-  byId('profile').textContent = 'PROFILE_AUTO'
+  if (mode === 'arc') return drawArc()
+  if (mode === 'world') return drawMap()
   const ctx = dial.getContext('2d')
   ctx.setTransform(2,0,0,2,400,400)
   ctx.clearRect(-200,-200,400,400)
@@ -131,7 +247,7 @@ function draw() {
     ctx.stroke()
   }
   for (let i=0;i<360;i+=5) {
-    const a = i*Math.PI/180, x = Math.sin(a), y = -Math.cos(a)
+    const a = (mode === 'turn' ? -i : i)*Math.PI/180, x = Math.sin(a), y = -Math.cos(a)
     const r = i%15 ? 155 : 147
     line(x*r,y*r,x*162,y*162,i%15 ? '#53686b' : '#aac2be',1.5)
     if (i%45 === 0) {
@@ -141,6 +257,31 @@ function draw() {
   }
   line(-144,0,144,0,'#405557')
   line(0,-144,0,144,'#405557')
+  if (mode === 'turn') {
+    const start = step ? step.startYaw : pose?.[2] ?? 0
+    const rad = Math.PI/180
+    const target = start + turnSign*degrees.valueAsNumber
+    byId('yawLabel').textContent = step ? '本次目标航向' : '下次目标航向'
+    byId('targetYaw').textContent = pose && degrees.validity.valid ? target.toFixed(1)+'°' : '—'
+    if (degrees.validity.valid) {
+      ctx.beginPath()
+      ctx.arc(0,0,130,(-90-start)*rad,(-90-target)*rad,turnSign>0)
+      ctx.strokeStyle = amber
+      ctx.lineWidth = 5
+      ctx.stroke()
+      ctx.save()
+      ctx.rotate(-target*rad)
+      line(0,-18,0,-130,amber,2)
+      circle(0,-130,7,amber)
+      ctx.restore()
+    }
+    ctx.rotate(-(pose?.[2] ?? 0)*rad)
+    line(0,0,0,-103,mint,5)
+    line(-12,-88,0,-106,mint,5)
+    line(12,-88,0,-106,mint,5)
+    circle(0,0,7,'#eff5f5')
+    return
+  }
   if (!angle.validity.valid || !mm.validity.valid) {
     byId('offset').textContent = '—'
     return
@@ -167,7 +308,7 @@ function choose(e) {
   draw()
 }
 dial.onpointerdown = e => {
-  if (step || dragging !== null || e.button !== 0) return
+  if (mode !== 'distance' || step || dragging !== null || e.button !== 0) return
   dial.setPointerCapture(e.pointerId)
   dragging = e.pointerId
   controls()
@@ -175,16 +316,205 @@ dial.onpointerdown = e => {
 }
 dial.onpointermove = e => { if (dragging === e.pointerId) choose(e) }
 dial.onlostpointercapture = () => { dragging = null; controls() }
-angle.oninput = mm.oninput = draw
-draw()
-function mode(manual) {
-  if (step || pointer !== null || dragging !== null) return
-  document.querySelector('main').classList.toggle('manual',manual)
-  byId('manual').setAttribute('aria-pressed',manual)
-  byId('distance').setAttribute('aria-pressed',!manual)
+const mint = '#69ebbf', amber = '#ffbf74'
+function path(ctx,points,color,width,dash=[]) {
+  ctx.beginPath()
+  for (const [x,y] of points) ctx.lineTo(x,y)
+  ctx.strokeStyle = color
+  ctx.lineWidth = width
+  ctx.setLineDash(dash)
+  ctx.stroke()
+  ctx.setLineDash([])
 }
-byId('manual').onclick = () => mode(true)
-byId('distance').onclick = () => mode(false)
+function marker(ctx,x,y,r,color) {
+  ctx.beginPath()
+  ctx.arc(x,y,r,0,2*Math.PI)
+  ctx.strokeStyle = color
+  ctx.lineWidth = 2.5
+  ctx.stroke()
+}
+function grid(ctx) {
+  ctx.setTransform(2,0,0,2,400,400)
+  ctx.clearRect(-200,-200,400,400)
+  ctx.font = '13px monospace'
+  ctx.fillStyle = '#adc0c0'
+  for (let n=-180;n<=180;n+=45) {
+    path(ctx,[[n,-180],[n,180]],'#293c40',1)
+    path(ctx,[[-180,n],[180,n]],'#293c40',1)
+  }
+}
+function drawArc() {
+  const ctx = byId('arcPreview').getContext('2d')
+  grid(ctx)
+  byId('length').textContent = byId('offset').textContent = '—'
+  if (!radius.validity.valid || !sweep.validity.valid) return
+  const r = radius.valueAsNumber, a = sweep.valueAsNumber*Math.PI/180
+  // 与 planner_build 一致，预览画布的 Y 轴向下。
+  const points = Array.from({length:181},(_,i) => {
+    const t = a*i/180
+    return [turn*r*(Math.cos(t)-1),-r*Math.sin(t)]
+  })
+  const xs = points.map(p=>p[0]), ys = points.map(p=>p[1])
+  const x0 = Math.min(...xs), y0 = Math.min(...ys)
+  const w = Math.max(...xs)-x0, h = Math.max(...ys)-y0
+  const scale = 300/Math.max(w,h)
+  const screen = points.map(([x,y])=>[(x-x0-w/2)*scale,(y-y0-h/2)*scale])
+  const [x,y] = points[180], [u,v] = screen[0]
+  byId('length').textContent = (r*a).toFixed(1)+' mm'
+  byId('offset').textContent = +x.toFixed(1)+' / '+Number((-y).toFixed(1))+' mm'
+  path(ctx,screen,mint,4)
+  path(ctx,[[u,v],[u,v-30]],'#eff5f5',2)
+  path(ctx,[[u-5,v-24],[u,v-31],[u+5,v-24]],'#eff5f5',2)
+  marker(ctx,u,v,5,'#eff5f5')
+  marker(ctx,...screen[180],10,amber)
+}
+function setTurn(sign) {
+  progress.textContent = hints.arc
+  byId('profile').textContent = 'PROFILE_AUTO'
+  turn = sign
+  byId('ccw').setAttribute('aria-pressed',sign>0)
+  byId('cw').setAttribute('aria-pressed',sign<0)
+  draw()
+}
+byId('ccw').onclick = () => setTurn(1)
+byId('cw').onclick = () => setTurn(-1)
+
+const grids = [50,100,250,500,1000,2000,5000,10000]
+let zoom = 2
+function targetDistance() {
+  return Math.hypot(tx.valueAsNumber-pose[0],ty.valueAsNumber-pose[1])
+}
+function drawMap() {
+  const ctx = route.getContext('2d')
+  grid(ctx)
+  const compact = route.clientWidth < 300
+  const unit = grids[zoom], k = 45/unit
+  byId('scale').textContent = unit+' mm / 格'
+  byId('in').disabled = zoom === 0 || !!pose && Math.max(Math.abs(pose[0]),Math.abs(pose[1]))>4*grids[zoom-1]
+  byId('out').disabled = zoom === grids.length-1
+  path(ctx,[[-180,0],[180,0]],'#658285',1.5)
+  path(ctx,[[0,-180],[0,180]],'#658285',1.5)
+  if (compact) ctx.font = 'bold 22px monospace'
+  ctx.fillText('+Y',7,-168)
+  ctx.fillText('+X',compact?161:174,-8)
+  if (!compact) ctx.fillText('0',-19,18)
+  for (const i of [-2,2]) {
+    ctx.fillText(i*unit,i*45-18,compact?26:17)
+    ctx.fillText(i*unit,8,-i*45+5)
+  }
+  path(ctx,trail.map(([x,y])=>[x*k,-y*k]),'#55c7a9',compact?5:3)
+  const range = byId('range')
+  range.textContent = '—'
+  if (mode === 'world' && tx.validity.valid && ty.validity.valid) {
+    const x = tx.valueAsNumber*k, y = -ty.valueAsNumber*k
+    if (pose) {
+      const d = targetDistance()
+      range.textContent = d.toFixed(1)+' mm'
+      range.style.color = d>3000 ? amber : mint
+      path(ctx,[[pose[0]*k,-pose[1]*k],[x,y]],amber,2,[6,5])
+    }
+    if (Math.max(Math.abs(x),Math.abs(y))>190) {
+      ctx.fillStyle = amber
+      ctx.fillText('目标在图外，请缩小地图',-175,185)
+    } else {
+      marker(ctx,x,y,10,amber)
+      marker(ctx,x,y,3,amber)
+    }
+  }
+  if (pose) {
+    ctx.save()
+    ctx.translate(pose[0]*k,-pose[1]*k)
+    if (compact) ctx.scale(1.35,1.35)
+    ctx.rotate(-pose[2]*Math.PI/180)
+    path(ctx,[[0,-14],[9,10],[0,6],[-9,10],[0,-14]],'#101619',3)
+    ctx.fillStyle = mint
+    ctx.fill()
+    ctx.restore()
+  }
+}
+function fitMap() {
+  let extent = pose ? Math.max(Math.abs(pose[0]),Math.abs(pose[1])) : 0
+  if (mode === 'world' && tx.validity.valid && ty.validity.valid)
+    extent = Math.max(extent,Math.abs(tx.valueAsNumber),Math.abs(ty.valueAsNumber))
+  while (zoom<grids.length-1 && extent>4*grids[zoom]) zoom++
+}
+function selectTarget(x,y) {
+  progress.textContent = hints.world
+  byId('profile').textContent = 'PROFILE_AUTO'
+  tx.value = Math.round(x)
+  ty.value = Math.round(y)
+  fitMap()
+  draw()
+}
+byId('in').onclick = () => { zoom--; drawMap() }
+byId('out').onclick = () => { zoom++; drawMap() }
+byId('clear').onclick = () => { trail.length = 0; drawMap() }
+byId('home').onclick = () => selectTarget(0,0)
+byId('here').onclick = () => selectTarget(...pose)
+route.onclick = e => {
+  if (mode !== 'world' || step) return
+  const box = route.getBoundingClientRect()
+  const x = (e.clientX-box.left)/box.width*400-200
+  const y = 200-(e.clientY-box.top)/box.height*400
+  const k = grids[zoom]/45
+  if (Math.max(Math.abs(x),Math.abs(y))*k > 4000) {
+    tx.value = ty.value = ''
+    progress.textContent = '选点超出范围，请在 ±4000 mm 内重新选点。'
+    drawMap()
+    return
+  }
+  selectTarget(x*k,y*k)
+}
+function updatePose(next) {
+  pose = next
+  byId('homeDistance').textContent = pose ? Math.hypot(pose[0],pose[1]).toFixed(1)+' mm' : '—'
+  byId('pose').textContent = pose ? pose[0]+' / '+pose[1]+'　'+pose[2]+'°' : '— / —　—°'
+  if (!pose) trail.length = 0
+  else {
+    const last = trail[trail.length-1]
+    if (!last || Math.hypot(pose[0]-last[0],pose[1]-last[1])>=2) trail.push(pose)
+    if (trail.length>1200) trail.shift()
+  }
+  if (mode === 'turn') draw()
+  if (pose && Math.max(Math.abs(pose[0]),Math.abs(pose[1])) > grids[zoom]*4) fitMap()
+  drawMap()
+}
+function setTurnSign(sign) {
+  turnSign = sign
+  byId('turnLeft').setAttribute('aria-pressed',sign>0)
+  byId('turnRight').setAttribute('aria-pressed',sign<0)
+  progress.textContent = hints.turn
+  draw()
+}
+byId('turnLeft').onclick = () => setTurnSign(1)
+byId('turnRight').onclick = () => setTurnSign(-1)
+for (const button of byId('presets').children) button.onclick = () => {
+  degrees.value = parseInt(button.textContent,10)
+  degrees.oninput()
+}
+for (const field of [angle,mm,radius,sweep,tx,ty,degrees]) field.oninput = () => {
+  if (mode === 'world' && tx.validity.valid && ty.validity.valid) fitMap()
+  progress.textContent = hints[mode]
+  byId('profile').textContent = 'PROFILE_AUTO'
+  draw()
+}
+for (const tab of tabs) tab.onclick = () => selectMode(tab)
+function selectMode(tab) {
+  if (step || pointer !== null || dragging !== null) return
+  mode = tab.id
+  document.querySelector('main').className = mode
+  for (const button of tabs) button.setAttribute('aria-pressed',button===tab)
+  if (mode !== 'world') drawMap()
+  if (mode === 'manual') return
+  if (mode === 'world') fitMap()
+  go.textContent = mode === 'world' ? '导航至目标' : '执行'+tab.textContent
+  progress.textContent = hints[mode]
+  byId('profile').textContent = 'PROFILE_AUTO'
+  draw()
+}
+new ResizeObserver(drawMap).observe(route)
+drawMap()
+draw()
 const profiles = ['默认','精密','普通','快速','自动','提速','快速弧线']
 const trace = []
 function plotTrace(profile, count, samples) {
@@ -225,10 +555,40 @@ function plotTrace(profile, count, samples) {
   byId('peak').textContent = '峰值 '+peak.toFixed(1)+' mm/s'
   byId('chart').hidden = false
 }
-go.onclick = () => {
-  if (!angle.reportValidity() || !mm.reportValidity() || go.disabled) return
-  const bearing = Math.round(angle.valueAsNumber*10)%3600
-  const label = bearing/10+'° · '+mm.valueAsNumber+' mm'
+returnHome.onclick = () => {
+  if (returnHome.disabled) return
+  selectMode(byId('world'))
+  selectTarget(0,0)
+  if (targetDistance() <= 3) {
+    progress.textContent = '已在原点附近（3 mm 内），无需移动。'
+    return
+  }
+  executeMove()
+}
+go.onclick = executeMove
+function executeMove() {
+  if (go.disabled) return
+  for (const field of document.querySelectorAll('input[type=number]'))
+    if (field.offsetWidth && !field.reportValidity()) return
+  let args, label
+  if (mode === 'turn') {
+    args = ['turn',turnSign*Math.round(degrees.valueAsNumber*10),0,0]
+    label = (turnSign>0?'左转 ':'右转 ')+degrees.value+'°'
+  } else if (mode === 'arc') {
+    args = ['arc',turn*Math.round(sweep.valueAsNumber*10),radius.valueAsNumber,0]
+    label = (turn>0?'左弧':'右弧')+' '+sweep.value+'° · R '+radius.value+' mm'
+  } else if (mode === 'world') {
+    if (!pose || targetDistance() > 3000) {
+      progress.textContent = '目标距离超过 3000 mm，请先选择较近的航点。'
+      return
+    }
+    args = ['goto',tx.valueAsNumber,ty.valueAsNumber,0]
+    label = args[1] === 0 && args[2] === 0 ? '返回原点 (0, 0) mm' : '航点 ('+tx.value+', '+ty.value+') mm'
+  } else {
+    const bearing = Math.round(angle.valueAsNumber*10)%3600
+    args = ['auto',bearing,mm.valueAsNumber,0]
+    label = bearing/10+'° · '+mm.valueAsNumber+' mm'
+  }
   if (preview) {
     progress.textContent = '预览 · '+label
     return
@@ -237,7 +597,7 @@ go.onclick = () => {
   byId('chart').hidden = true
   byId('run').textContent = label
   byId('profile').textContent = '等待选档'
-  step = {args:['auto',bearing,mm.valueAsNumber,0],label,start:performance.now()}
+  step = {args,label,start:performance.now(),startYaw:pose[2]}
   progress.textContent = label+' · 等待响应'
   idleFrames = 0
   controls()
@@ -257,6 +617,7 @@ async function disconnect(message = '未连接') {
   if (!token) return
   session = ''
   ready = false
+  updatePose(null)
   toggle.disabled = true
   stop()
   linkState('断开中')
@@ -298,6 +659,7 @@ function stop() {
   idleFrames = 0
   pointer = null
   update(0,0,0)
+  controls()
   if (!preview && !session) return
   if (busy) pendingStop = true
   else send()
@@ -320,13 +682,21 @@ async function send() {
       signal:AbortSignal.timeout(150)})
     if (session !== token) return
     ready = result.ok && result.headers.has('X-Motion')
+    if (ready) {
+      const data = JSON.parse(result.headers.get('X-Pose'))
+      if (!Array.isArray(data) || data.length !== 3 || !data.every(Number.isFinite)) throw Error()
+      updatePose(data)
+    }
     const state = Number(result.headers.get('X-Motion'))
     if (ready && active && active === step) {
-      if (state !== 15) {
+      const turning = active.args[0] === 'turn'
+      if (!turning && state !== 15) {
         const [profile,count,samples] = JSON.parse(result.headers.get('X-Trace'))
         if (count) plotTrace(profile,count,samples)
       }
-      if (state === 10) progress.textContent = active.label + ' · 移动中'
+      if (state === 10) {
+        progress.textContent = active.label + (turning ? ' · 已转 '+Math.abs(pose[2]-active.startYaw).toFixed(1)+'°' : ' · 移动中')
+      }
       else if (state !== 15 || performance.now() - active.start > 600) {
         progress.textContent = active.label + ' · ' + (errors[state] || '未接收，请停稳后重试')
         step = null
@@ -345,7 +715,7 @@ async function send() {
   if (!ready) {
     pendingStop = false
     await disconnect('连接中断')
-    byId('linkError').textContent = '请检查服务、调试器及轮速反馈，然后重新连接。'
+    byId('linkError').textContent = '请检查服务、调试器、IMU 及轮速反馈，然后重新连接。'
     return
   }
   controls()
@@ -361,6 +731,7 @@ function hold(element, move) {
     element.setPointerCapture(e.pointerId)
     pointer = e.pointerId
     move(e)
+    controls()
     send()
   }
   element.onpointermove = e => {
@@ -385,6 +756,7 @@ window.onpagehide = () => disconnect()
 document.onvisibilitychange = stop
 window.onkeydown = e => { if (e.code === 'Space') { e.preventDefault(); stop() } }
 if (preview) {
+  updatePose([0,0,0])
   toggle.hidden = true
   send()
 } else {

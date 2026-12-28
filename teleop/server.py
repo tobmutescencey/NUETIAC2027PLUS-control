@@ -1,6 +1,9 @@
+#!/usr/bin/env python3
 """Local browser to OpenOCD bridge. Never flash or reset the target."""
 import json
+import math
 import secrets
+import struct
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -20,6 +23,23 @@ def symbols():
         ["arm-none-eabi-nm", BUILD / "nailong_control.elf"], text=True)
     return {row[2]: "0x" + row[0] for line in output.splitlines()
             if len(row := line.split()) == 3 and row[1] == "B"}
+
+
+def encode_command(mode, a, b, c):
+    if any(type(n) is not int for n in (a, b, c)):
+        raise ValueError("Expected integer parameters")
+    if mode == "drive" and max(abs(a), abs(b)) <= 300 and abs(c) <= 60:
+        return (a & 0x3ff) | ((b & 0x3ff) << 10) | ((c & 0xff) << 20)
+    if c == 0:
+        if mode == "auto" and 0 <= a < 3600 and 10 <= b <= 3000:
+            return 0x80000000 | (a << 12) | b
+        if mode == "arc" and 10 <= abs(a) <= 3600 and 50 <= b <= 1000:
+            return 0x84000000 | ((a & 0x1fff) << 12) | b
+        if mode == "goto" and max(abs(a), abs(b)) <= 4000:
+            return 0x88000000 | ((a & 0x1fff) << 13) | (b & 0x1fff)
+        if mode == "turn" and 10 <= abs(a) <= 3600 and b == 0:
+            return 0x8c000000 | (a & 0x1fff)
+    raise ValueError("Invalid motion parameters")
 
 
 class Bridge:
@@ -44,14 +64,14 @@ class Bridge:
         return data[:-1].strip()
 
     def read(self):
-        reply = self.rpc(f"read_memory {self.status} 32 10")
+        reply = self.rpc(f"read_memory {self.status} 32 13")
         words = [int(value, 0) for value in reply.split()]
-        if len(words) != 10:
+        if len(words) != 13:
             raise ValueError("Incomplete speed trace")
-        status, count, *ring = words
-        if status >> 16 == 0x4e4f:
-            raise ValueError("板上为旧版摇杆协议，请重新烧录 Flash-Teleop 后启动服务")
-        if status >> 16 != 0x4e50:
+        status, count, *ring = words[:10]
+        if status >> 16 in (0x4e4f, 0x4e50, 0x4e51):
+            raise ValueError("板上为旧版遥控协议，请重新烧录 Flash-Teleop 后启动服务")
+        if status >> 16 != 0x4e52:
             raise ValueError(f"遥控状态字异常 ({self.status} = 0x{status:08x})")
         if self.heartbeat != (status & 255):
             self.heartbeat = status & 255
@@ -59,7 +79,10 @@ class Bridge:
         elif time.monotonic() - self.changed > .12:
             raise ValueError("Teleop timer stopped")
         samples = [ring[i % 8] for i in range(max(0, count - 8), count)]
-        return status, count, samples
+        pose = struct.unpack("<3f", struct.pack("<3I", *words[10:]))
+        if not all(map(math.isfinite, pose)):
+            raise ValueError("Invalid pose")
+        return status, count, samples, [round(n, 1) for n in pose]
 
     def check_startup(self):
         deadline = time.monotonic() + 5
@@ -68,13 +91,13 @@ class Bridge:
         error = "未检测到控制心跳"
         while time.monotonic() < deadline:
             try:
-                status, _, _ = self.read()
+                status, _, _, _ = self.read()
             except ValueError as exc:
                 error = str(exc)
                 consecutive = 0
             else:
                 if not status & 256:
-                    error = "轮速反馈不可用，请检查 CAN 和编码器"
+                    error = "反馈不可用，请检查 IMU、CAN 和编码器"
                     consecutive = 0
                     time.sleep(.07)
                     continue
@@ -90,7 +113,7 @@ class Bridge:
     def send(self, stamp, payload, *, stopping=False):
         with self.lock:
             try:
-                status, count, samples = self.read()
+                status, count, samples, pose = self.read()
             except OSError:
                 self.connection.close()
                 raise
@@ -108,7 +131,7 @@ class Bridge:
                 raise
             if response:
                 raise ConnectionError("SWD write failed")
-            return (status >> 9) & 15, [(status >> 13) & 7, count, samples]
+            return (status >> 9) & 15, [(status >> 13) & 7, count, samples], pose
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -147,18 +170,13 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < length <= 128:
                 raise ValueError()
             stamp, mode, a, b, c = json.loads(self.rfile.read(length))
-            if any(type(n) is not int for n in (stamp, a, b, c)):
+            if type(stamp) is not int:
                 raise ValueError()
-            if mode == "auto" and 0 <= a < 3600 and 10 <= b <= 3000 and c == 0:
-                payload = 0x80000000 | (a << 12) | b
-            elif mode == "drive" and max(abs(a), abs(b)) <= 300 and abs(c) <= 60:
-                payload = (a & 0x3ff) | ((b & 0x3ff) << 10) | ((c & 0xff) << 20)
-            else:
-                raise ValueError()
+            payload = encode_command(mode, a, b, c)
             with self.server.lock:
                 if not token or token != self.server.owner:
                     return self.send_error(409)
-                state, trace = self.server.bridge.send(stamp, payload)
+                state, trace, pose = self.server.bridge.send(stamp, payload)
                 self.server.last_seen = time.monotonic()
         except (ValueError, TypeError, OSError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
             self.send_response(503)
@@ -167,6 +185,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(204)
         self.send_header("X-Motion", str(state))
+        self.send_header("X-Pose", json.dumps(pose))
         self.send_header("X-Trace", json.dumps(trace))
         self.end_headers()
 

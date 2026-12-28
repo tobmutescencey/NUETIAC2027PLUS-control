@@ -127,6 +127,7 @@ MoveResult motion_wait(uint32_t timeout_ms);  /* 阻塞等结束；等待超时�
 void motion_abort(void);
 uint8_t motion_is_busy(void);
 #if ENABLE_TELEOP
+void motion_lock_current_yaw(void);
 uint8_t motion_recovering(void);
 uint32_t motion_speed_sample(void);
 #endif

@@ -5,6 +5,7 @@
 #include <stdint.h>
 uint8_t app_irq_init(void);
 #if ENABLE_TELEOP
+void teleop_tick(void);
 void teleop_poll(void);
 #endif
 extern volatile uint32_t control_max_cycles, control_overruns;

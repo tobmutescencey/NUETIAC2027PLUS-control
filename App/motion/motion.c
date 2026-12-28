@@ -365,6 +365,14 @@ MotionStatus motion_exec(const MoveCmd* cmd) {
 uint8_t motion_is_busy(void) { return s_busy; }
 
 #if ENABLE_TELEOP
+// 手动转向后以实测车头为下一段的基准，保留世界坐标和连续航向。
+void motion_lock_current_yaw(void) {
+    CRIT_ENTER();
+    if (!s_busy && !m.recovering)
+        m.locked_yaw = m.pose.yaw_deg;
+    CRIT_EXIT();
+}
+
 uint8_t motion_recovering(void) { return m.recovering; }
 
 // 两个速度各占 16 位，单位为 0.1 mm/s。
